@@ -1,8 +1,8 @@
-import { SELF, env } from 'cloudflare:test';
+import { env } from 'cloudflare:test';
 import { expect } from 'vitest';
 import { formSourceKey, getOnboardingForm, getPacket, liveAssignedForms, type PacketStep } from '@pcs/shared';
 import { SYNTHETIC_CHECKLIST_V1_BASE64, SYNTHETIC_FORM_V1_BASE64, SYNTHETIC_FORM_V2_BASE64, SYNTHETIC_QUESTIONNAIRE_V1_BASE64, SYNTHETIC_RICH_CHECKLIST_V1_BASE64, SYNTHETIC_RICH_CHECKLIST_V2_BASE64 } from './fixtures/syntheticFormFixture';
-import { BASE } from './helpers';
+import { BASE, workerFetch } from './helpers';
 
 // M16 — building blocks for "walk an entire real packet to a genuinely
 // submittable state" used by submission.spec.ts. One function per step
@@ -25,7 +25,7 @@ export function fakeFile(name: string, type: string, bytes: number): File {
 export async function uploadFile(accessToken: string, file: File = fakeFile('doc.jpg', 'image/jpeg', 200)): Promise<string> {
   const formData = new FormData();
   formData.append('file', file);
-  const res = await SELF.fetch(`${BASE}/api/uploads`, {
+  const res = await workerFetch(`${BASE}/api/uploads`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}` },
     body: formData,
@@ -42,7 +42,7 @@ export interface TestSession {
 }
 
 export async function createTestSession(accessToken: string, packetId: string): Promise<TestSession> {
-  const res = await SELF.fetch(`${BASE}/api/sessions`, {
+  const res = await workerFetch(`${BASE}/api/sessions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({ packetId }),
@@ -56,7 +56,7 @@ async function patchStep(
   formDataPatch: Record<string, unknown>,
   stepId: string,
 ): Promise<TestSession> {
-  const res = await SELF.fetch(`${BASE}/api/sessions/${session.sessionId}`, {
+  const res = await workerFetch(`${BASE}/api/sessions/${session.sessionId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({
@@ -165,7 +165,7 @@ async function completeStep(accessToken: string, session: TestSession, step: Pac
       }
       if (step.subtype === 'direct_deposit') {
         const objectKey = await uploadFile(accessToken, fakeFile('check.jpg', 'image/jpeg', 100));
-        const assocRes = await SELF.fetch(`${BASE}/api/sessions/${session.sessionId}/documents/direct_deposit_voided_check`, {
+        const assocRes = await workerFetch(`${BASE}/api/sessions/${session.sessionId}/documents/direct_deposit_voided_check`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
           body: JSON.stringify({ objectKey, revision: session.revision }),
@@ -229,7 +229,7 @@ async function completeStep(accessToken: string, session: TestSession, step: Pac
       // back in afterward would silently revert these associations).
       for (const docType of docTypes) {
         const objectKey = await uploadFile(accessToken, fakeFile(`${docType}.jpg`, 'image/jpeg', 150));
-        const assocRes = await SELF.fetch(`${BASE}/api/sessions/${current.sessionId}/documents/${docType}`, {
+        const assocRes = await workerFetch(`${BASE}/api/sessions/${current.sessionId}/documents/${docType}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
           body: JSON.stringify({ objectKey, revision: current.revision }),
@@ -304,7 +304,7 @@ export async function completeRemainingRequiredSteps(
 // ── Shared HTTP-call helpers ─────────────────────────────────────────────
 
 export async function submit(accessToken: string, sessionId: string, revision: number): Promise<Response> {
-  return SELF.fetch(`${BASE}/api/sessions/${sessionId}/submit`, {
+  return workerFetch(`${BASE}/api/sessions/${sessionId}/submit`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({ revision }),
@@ -312,7 +312,7 @@ export async function submit(accessToken: string, sessionId: string, revision: n
 }
 
 export async function patch(accessToken: string, sessionId: string, revision: number, body: Record<string, unknown> = {}): Promise<Response> {
-  return SELF.fetch(`${BASE}/api/sessions/${sessionId}`, {
+  return workerFetch(`${BASE}/api/sessions/${sessionId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({ revision, ...body }),
@@ -320,7 +320,7 @@ export async function patch(accessToken: string, sessionId: string, revision: nu
 }
 
 export async function associateDoc(accessToken: string, sessionId: string, docType: string, objectKey: string, revision: number): Promise<Response> {
-  return SELF.fetch(`${BASE}/api/sessions/${sessionId}/documents/${docType}`, {
+  return workerFetch(`${BASE}/api/sessions/${sessionId}/documents/${docType}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({ objectKey, revision }),
@@ -328,7 +328,7 @@ export async function associateDoc(accessToken: string, sessionId: string, docTy
 }
 
 export async function removeDoc(accessToken: string, sessionId: string, docType: string, revision: number): Promise<Response> {
-  return SELF.fetch(`${BASE}/api/sessions/${sessionId}/documents/${docType}`, {
+  return workerFetch(`${BASE}/api/sessions/${sessionId}/documents/${docType}`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({ revision }),
@@ -336,7 +336,7 @@ export async function removeDoc(accessToken: string, sessionId: string, docType:
 }
 
 export async function deleteUpload(accessToken: string, objectKey: string): Promise<Response> {
-  return SELF.fetch(`${BASE}/api/uploads`, {
+  return workerFetch(`${BASE}/api/uploads`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({ objectKey }),
@@ -360,7 +360,7 @@ export async function submittedSession(accessToken: string, packetId = 'icu_rn')
   const res = await submit(accessToken, session.sessionId, session.revision);
   expect(res.status).toBe(201);
   const body = await res.json() as { applicationId: string };
-  const latest = await (await SELF.fetch(`${BASE}/api/sessions/${session.sessionId}`, { headers: { Authorization: `Bearer ${accessToken}` } })).json() as TestSession;
+  const latest = await (await workerFetch(`${BASE}/api/sessions/${session.sessionId}`, { headers: { Authorization: `Bearer ${accessToken}` } })).json() as TestSession;
   return { session, applicationId: body.applicationId, latest };
 }
 
@@ -434,7 +434,7 @@ export async function signForm(
   headers: Record<string, string> = {},
 ): Promise<Response> {
   const form = getOnboardingForm(formId);
-  return SELF.fetch(`${BASE}/api/sessions/${session.sessionId}/forms/${formId}/signature`, {
+  return workerFetch(`${BASE}/api/sessions/${session.sessionId}/forms/${formId}/signature`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}`, ...headers },
     body: JSON.stringify({ revision: session.revision, sourceVersion: form?.source?.version ?? 1, acknowledged: true, typedSignature: 'Jane Doe', ...body }),

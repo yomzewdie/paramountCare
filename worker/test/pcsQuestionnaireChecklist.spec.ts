@@ -199,12 +199,21 @@ describe('signing a skills checklist', () => {
 
 describe('submission', () => {
   it('requires every active form signed, and stores one completed PDF per form, recorded in the submission', async () => {
-    const r = await ready('qc-submit-blocked');
-    const partly = await json<Session>(sign(r.accessToken, r.session, SYNTHETIC_FORM));
-    const blocked = await on(`/api/sessions/${r.session.sessionId}/submit`, { method: 'POST', headers: bearer(r.accessToken), body: JSON.stringify({ revision: partly.body.revision }) });
-    expect(blocked.status).toBe(422);
+    // One applicant: refused while any active form is unsigned (nothing committed), then submitted once all are.
+    const r = await ready('qc-submit');
+    const submitNow = (revision: number) => on(`/api/sessions/${r.session.sessionId}/submit`, { method: 'POST', headers: bearer(r.accessToken), body: JSON.stringify({ revision }) });
+    const appsBefore = (await env.DB.prepare('SELECT COUNT(*) AS n FROM applications').first<{ n: number }>())?.n ?? 0;
+    let current = (await json<Session>(sign(r.accessToken, r.session, SYNTHETIC_FORM))).body;
+    expect((await submitNow(current.revision)).status).toBe(422);
+    current = (await json<Session>(sign(r.accessToken, current, SYNTHETIC_QUESTIONNAIRE))).body;
+    expect((await submitNow(current.revision)).status).toBe(422);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM applications').first<{ n: number }>())?.n ?? 0).toBe(appsBefore);
+    expect((await env.DB.prepare(`SELECT COUNT(*) AS n FROM application_documents WHERE doc_type LIKE 'form:%' AND object_key LIKE ?`).bind(`%${r.session.sessionId}%`).first<{ n: number }>())?.n ?? 0).toBe(0);
 
-    const { applicationId } = await submitted('qc-submit');
+    current = (await json<Session>(sign(r.accessToken, current, SYNTHETIC_CHECKLIST))).body;
+    const done = await json<{ applicationId: string }>(submitNow(current.revision));
+    expect(done.status).toBe(201);
+    const { applicationId } = done.body;
     for (const id of [SYNTHETIC_FORM, SYNTHETIC_QUESTIONNAIRE, SYNTHETIC_CHECKLIST]) {
       const docs = await formDocs(applicationId, id);
       expect(docs).toEqual([{ object_key: completedFormKey(applicationId, id, id === SYNTHETIC_FORM ? 2 : 1, 1), superseded_at: null }]);

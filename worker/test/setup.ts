@@ -294,6 +294,18 @@ beforeAll(async () => {
     )
   `).run();
 
+  // The remaining indexes the production migrations create (0002, 0003,
+  // 0007), so the test schema matches what real queries run against — without
+  // them, audit and session lookups scan tables that grow with every action
+  // in a test, and multi-applicant tests slow down as they go.
+  for (const ddl of [
+    `CREATE INDEX IF NOT EXISTS idx_app_docs_session_id ON application_documents(session_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_audit_logs_clinician_id ON audit_logs(clinician_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_onboarding_invites_clinician_id ON onboarding_invites(clinician_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_application_id ON onboarding_sessions(application_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_sessions_email ON onboarding_sessions(email)`,
+  ]) await db.prepare(ddl).run();
+
   // W-4 PDF generation (see services/w4pdf.ts / services/submission.ts's
   // renderW4Pdf) has no fallback layout the way I-9's does — a missing
   // `templates/w4-2026.pdf` R2 object is a hard preflight failure, by

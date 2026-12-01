@@ -1,4 +1,5 @@
-import { SELF, env } from 'cloudflare:test';
+import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import app from '../src/index';
 import { TEST_ADMIN_EMAIL, TEST_ADMIN_PASSWORD, TEST_ADMIN_ID } from './setup';
 import { generateInviteCode, normalizeInviteCode, hashInviteCode } from '../src/services/inviteCode';
 import { hashVerificationCode } from '../src/services/emailVerification';
@@ -6,12 +7,28 @@ import { hashPassword } from '../src/services/auth';
 
 export const BASE = 'http://example.com';
 
+/**
+ * Runs a request through the real Worker (the same app, routes, D1/R2
+ * bindings and variables `SELF` reaches) and waits for its background work.
+ * Fixture setup uses this rather than `SELF.fetch`: the pool's per-`SELF`-call
+ * bookkeeping makes each `SELF` call slower than the last within a test file
+ * (≈1 ms → ≈30 ms over a few hundred calls, independent of this app), so long
+ * spec files that walk whole packets through `SELF` slowed down test by test.
+ * Tests still make their own assertions through `SELF`.
+ */
+export async function workerFetch(input: string, init?: RequestInit): Promise<Response> {
+  const ctx = createExecutionContext();
+  const res = await app.fetch(new Request(input, init), env, ctx);
+  await waitOnExecutionContext(ctx);
+  return res;
+}
+
 export function uniqueEmail(label: string): string {
   return `${label}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
 }
 
 export async function loginAsAdmin(): Promise<string> {
-  const res = await SELF.fetch(`${BASE}/api/auth/login`, {
+  const res = await workerFetch(`${BASE}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: TEST_ADMIN_EMAIL, password: TEST_ADMIN_PASSWORD }),
@@ -67,7 +84,7 @@ export async function seedInvite(email: string, createdBy: number = TEST_ADMIN_I
 }
 
 export async function registerViaInvite(inviteCode: string, password = 'Test-Passw0rd!'): Promise<Response> {
-  return SELF.fetch(`${BASE}/api/auth/applicant/register`, {
+  return workerFetch(`${BASE}/api/auth/applicant/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ inviteCode, password }),

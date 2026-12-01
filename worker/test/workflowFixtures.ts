@@ -1,6 +1,6 @@
-import { SELF, env } from 'cloudflare:test';
+import { env } from 'cloudflare:test';
 import { expect } from 'vitest';
-import { BASE, uniqueEmail, registerViaInvite, registerVerifyAndLoginApplicant } from './helpers';
+import { BASE, uniqueEmail, registerViaInvite, registerVerifyAndLoginApplicant, workerFetch } from './helpers';
 import { createTestSession, uploadFile, type TestSession } from './submissionFixtures';
 import { hashPassword } from '../src/services/auth';
 import { generateInviteCode, hashInviteCode, normalizeInviteCode } from '../src/services/inviteCode';
@@ -12,7 +12,7 @@ export type Detail = ClinicianWorkflowDetail & Record<string, unknown>;
 
 export function adminApi(cookie: string) {
   const call = async (method: string, path: string, body?: unknown, extra: Record<string, string> = {}) =>
-    SELF.fetch(`${BASE}/api/admin/clinicians${path}`, {
+    workerFetch(`${BASE}/api/admin/clinicians${path}`, {
       method,
       headers: { cookie, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...extra },
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -35,7 +35,7 @@ export function adminApi(cookie: string) {
 export async function loginAsSuperAdmin(): Promise<string> {
   const email = uniqueEmail('super-admin');
   await env.DB.prepare(`INSERT INTO admin_users (email, password_hash, role) VALUES (?, ?, 'super_admin')`).bind(email, await hashPassword('Super-Passw0rd!')).run();
-  const res = await SELF.fetch(`${BASE}/api/auth/login`, {
+  const res = await workerFetch(`${BASE}/api/auth/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: 'Super-Passw0rd!' }),
   });
   return (res.headers.get('set-cookie') ?? '').match(/admin_token=[^;]+/)![0];
@@ -73,7 +73,7 @@ export const resumeFile = (name = 'candidate-resume.pdf', type = 'application/pd
 export async function uploadCandidateResume(cookie: string, clinicianId: number, file: File = resumeFile()): Promise<Response> {
   const form = new FormData();
   form.append('file', file);
-  return SELF.fetch(`${BASE}/api/admin/clinicians/${clinicianId}/resume`, { method: 'PUT', headers: { cookie }, body: form });
+  return workerFetch(`${BASE}/api/admin/clinicians/${clinicianId}/resume`, { method: 'PUT', headers: { cookie }, body: form });
 }
 
 // ── Document review and corrections ─────────────────────────────────────────
@@ -86,7 +86,7 @@ export const auth = (token: string) => ({ Authorization: `Bearer ${token}`, 'Con
 
 export async function attach(token: string, session: TestSession, docType: string, file: File, extra: Record<string, unknown> = {}): Promise<Response> {
   const objectKey = await uploadFile(token, file);
-  return SELF.fetch(`${BASE}/api/sessions/${session.sessionId}/documents/${docType}`, {
+  return workerFetch(`${BASE}/api/sessions/${session.sessionId}/documents/${docType}`, {
     method: 'POST', headers: auth(token), body: JSON.stringify({ objectKey, revision: session.revision, ...extra }),
   });
 }
@@ -98,7 +98,7 @@ export async function attachOk(token: string, session: TestSession, docType: str
 }
 
 export async function corrections(token: string, sessionId: string): Promise<Correction[]> {
-  const res = await SELF.fetch(`${BASE}/api/sessions/${sessionId}/corrections`, { headers: auth(token) });
+  const res = await workerFetch(`${BASE}/api/sessions/${sessionId}/corrections`, { headers: auth(token) });
   expect(res.status).toBe(200);
   return ((await res.json()) as { corrections: Correction[] }).corrections;
 }
