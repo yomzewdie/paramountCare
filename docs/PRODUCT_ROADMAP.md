@@ -114,6 +114,10 @@ Deliberately **not** built yet. It needs its own design and approval for: an out
 - Recruiters verify professional experience manually from the applicant's uploaded resume (Admin Portal → Resume → Download).
 - The app does not parse resumes and does not collect manual work history (employers, titles, dates, years of experience). The only automatic eligibility rule is age: applicants must be at least 18 (Personal Information → Date of Birth), enforced on mobile and at Worker submission.
 
+## Exams (original scope — not yet implemented)
+
+Clinical exams — the Age Specific Exam and the specialty exams — are part of the original project scope and **have not been implemented yet**: there are no questions, scoring, attempts or results anywhere in the app. The step labelled "Safety & Education Exam" is a set of topic acknowledgements with an attestation, not an exam, and the optional `safety_exam` step is a placeholder. Building exams needs the approved question banks and answer keys for each exam (none are in `docs/Forms`). See `docs/FORMS_EXPANSION_AUDIT.md` §14.
+
 ## Facility-specific requirements (separate release)
 
 UAT asked for Valley Presbyterian Hospital (VPH) vaccine rules: Hep-B titer or 3 doses, MMR titer or 2 doses, Varicella titer or 2 doses. These are not in the current release and must never be applied globally.

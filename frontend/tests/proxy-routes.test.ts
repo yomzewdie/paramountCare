@@ -17,6 +17,7 @@ import { GET as listInvites, POST as createInvite } from '@/app/api/admin/invite
 import { POST as resendInvite } from '@/app/api/admin/invites/[id]/resend/route';
 import { POST as revokeInvite } from '@/app/api/admin/invites/[id]/revoke/route';
 import { POST as uploadVerifiedLicense } from '@/app/api/admin/verified-license/[applicationId]/route';
+import { POST as signOffForm } from '@/app/api/admin/forms/[applicationId]/[formId]/signoff/route';
 import { PUT as replaceVerifiedLicense, DELETE as removeVerifiedLicense } from '@/app/api/admin/verified-license/[applicationId]/[documentId]/route';
 
 beforeEach(() => {
@@ -380,5 +381,33 @@ describe('Verified License upload proxy', () => {
       expect((await removeVerifiedLicense(removeReq(), docParams())).status).toBe(401);
       expect(f).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('PCS Representative signoff proxy', () => {
+  it('forwards only the revision and name to the encoded Worker path, with the admin cookie', async () => {
+    const f = stubFetch(() => jsonResponse({ reviewedForm: { formId: 'skills_checklist_icu', revision: 1 } }, 201));
+    const res = await signOffForm(post('/x', { body: { revision: 1, reviewerName: 'Pat Staff', extra: 'dropped' } }), p({ applicationId: 'PCS/1', formId: 'skills_checklist_icu' }));
+    expect(res.status).toBe(201);
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe('https://worker.test/api/admin/application/PCS%2F1/forms/skills_checklist_icu/signoff');
+    expect(JSON.parse(String(init!.body))).toEqual({ revision: 1, reviewerName: 'Pat Staff' });
+    expect((init!.headers as Record<string, string>).cookie).toBe('admin_token=admin-jwt-value');
+  });
+
+  it('rejects a malformed body, a cross-origin request or a missing admin cookie without calling the Worker', async () => {
+    const f = stubFetch(() => jsonResponse({}));
+    expect((await signOffForm(post('/x', { body: { revision: '1', reviewerName: 'x' } }), p({ applicationId: 'A', formId: 'f' }))).status).toBe(400);
+    expect((await signOffForm(post('/x', { body: { revision: 1, reviewerName: 'x' }, headers: { Origin: 'https://evil.example' } }), p({ applicationId: 'A', formId: 'f' }))).status).toBe(403);
+    cookieJar = {};
+    expect((await signOffForm(post('/x', { body: { revision: 1, reviewerName: 'x' } }), p({ applicationId: 'A', formId: 'f' }))).status).toBe(401);
+    expect(f).not.toHaveBeenCalled();
+  });
+
+  it('relays the Worker\'s conflict (already signed off)', async () => {
+    stubFetch(() => jsonResponse({ error: 'This copy has already been signed off.' }, 409));
+    const res = await signOffForm(post('/x', { body: { revision: 1, reviewerName: 'Pat' } }), p({ applicationId: 'A', formId: 'skills_checklist_icu' }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe('This copy has already been signed off.');
   });
 });

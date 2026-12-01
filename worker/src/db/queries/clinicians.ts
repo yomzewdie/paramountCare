@@ -38,6 +38,8 @@ export interface ClinicianApplicationRow {
   /** Only read for an application no session links to (a historical web
    * submission) — the session's own data is used otherwise. */
   legacy_payload_json: string | null;
+  /** The PCS forms whose completed (signed) PDF this application holds, comma-separated ("form:<id>" doc types) — immutable records. */
+  completed_form_types?: string | null;
 }
 
 export interface ClinicianUserRow {
@@ -76,6 +78,8 @@ const SESSION_COLUMNS = `
 const APPLICATION_COLUMNS = `
   a.application_id, a.first_name, a.last_name, a.email, a.submitted_at,
   (SELECT COUNT(*) FROM application_documents d WHERE d.application_id = a.application_id) AS document_count,
+  (SELECT group_concat(DISTINCT d.doc_type) FROM application_documents d
+    WHERE d.application_id = a.application_id AND d.doc_type LIKE 'form:%' AND d.superseded_at IS NULL) AS completed_form_types,
   EXISTS (SELECT 1 FROM onboarding_sessions s WHERE s.application_id = a.application_id) AS has_session,
   CASE WHEN EXISTS (SELECT 1 FROM onboarding_sessions s WHERE s.application_id = a.application_id)
        THEN NULL ELSE a.payload_json END AS legacy_payload_json`;

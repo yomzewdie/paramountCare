@@ -1,4 +1,4 @@
-import { computeOverallCompletion, computeStepCompletion, defaultFormData, getPacket, PACKETS, type OnboardingFormData } from '@pcs/shared';
+import { computeOverallCompletion, computeStepCompletion, defaultFormData, getPacket, ONBOARDING_FORMS, PACKETS, type OnboardingFormData } from '@pcs/shared';
 
 // M11: computeOverallCompletion() is now fully packet-aware — it no longer
 // takes a hardcoded step-id list (M10's own fix was exactly such a list,
@@ -62,6 +62,11 @@ const FULLY_COMPLETE_FORM_DATA: OnboardingFormData = {
     tdap_declination: { checked: false, typedSignature: '', signedAt: '', decision: 'providing_proof' },
     flu_declination: { checked: false, typedSignature: '', signedAt: '', decision: 'providing_proof' },
   },
+  // The live PCS forms (Fingernail Policy), signed on their current source version.
+  pcsForms: Object.fromEntries(ONBOARDING_FORMS.filter((f) => f.live && f.source).map((f) => [f.id, {
+    sourceVersion: f.source?.version ?? 1, sourceSha256: f.source?.sha256 ?? '', acknowledged: true as const,
+    typedSignature: 'Jane Doe', signedAt: '2026-11-30T20:00:00.000Z', signedDate: '2026-11-30',
+  }])),
   // "Providing proof" is only complete once the evidence is uploaded.
   vaccineProofDocuments: { hep_b_declination: VALID_UPLOAD, tdap_declination: VALID_UPLOAD, flu_declination: VALID_UPLOAD },
   // M13: direct_deposit has its own dedicated completion model (a bank

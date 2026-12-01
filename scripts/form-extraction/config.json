@@ -1,0 +1,103 @@
+[
+ {
+  "id": "skills_checklist_icu",
+  "file": "RN:NP/ICU/ICU Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_cna",
+  "file": "CNA/CNA Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_med_surg",
+  "file": "RN:NP/Med-Surg/Med-Surg Skills Checklist.pdf",
+  "itemChoices": {
+   "Medications: Chemotherapy certification? Yes No": {
+    "label": "Medications: Chemotherapy certification?",
+    "options": [
+     "Yes",
+     "No"
+    ],
+    "required": false
+   }
+  }
+ },
+ {
+  "id": "skills_checklist_tele_dou",
+  "file": "RN:NP/Tele-DOU/Tele-DOU Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_or",
+  "file": "RN:NP/OR/OR Skills Checklist.pdf",
+  "columns": [
+   {
+    "value": "scrub",
+    "label": "SCRUB"
+   },
+   {
+    "value": "circulate",
+    "label": "CIRCULATE"
+   }
+  ]
+ },
+ {
+  "id": "skills_checklist_pacu",
+  "file": "RN:NP/PACU/PACU Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_l_and_d",
+  "file": "RN:NP/L&D : Post Partum/L&D : Post-Partum Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_nursery_nicu",
+  "file": "RN:NP/Nursery : NICU/Nursery : NICU Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_cath_lab",
+  "file": "RN:NP/Cath Lab/Cath Lab Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_psychiatric",
+  "file": "RN:NP/Psychiatric/Psychatric Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_rrt",
+  "file": "RRT/RRT Skills Checklist.pdf",
+  "textTables": [
+   {
+    "id": "ventilators",
+    "title": "Experience with the Following Ventilators",
+    "labelHeader": "Ventilator",
+    "valueHeader": "Series (Name or Number)",
+    "otherLabel": "Others: Please list",
+    "maxLength": 60
+   },
+   {
+    "id": "primary_experience",
+    "title": "My Experience is Primary In:",
+    "labelHeader": "My Experience is Primary In:",
+    "valueHeader": "Please indicate # of Years",
+    "maxLength": 20
+   }
+  ]
+ },
+ {
+  "id": "skills_checklist_xray_tech",
+  "file": "Tech/X-Ray Tech/X-Ray Tech Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_ct_tech",
+  "file": "Tech/CT Tech/CT Tech Skills Checklist.pdf"
+ },
+ {
+  "id": "skills_checklist_cst",
+  "file": "Tech/OR Tech (CST)/OR Tech (CST) Skills Checklist.pdf",
+  "headingSections": [
+   "PEDIATRICS"
+  ],
+  "headingEnd": "OR EQUIPMENT"
+ },
+ {
+  "id": "skills_checklist_anesthesia_tech",
+  "file": "Tech/Anesthesia Tech/Anesthesia Tech Skills Checklist.pdf"
+ }
+]

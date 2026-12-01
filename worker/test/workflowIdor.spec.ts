@@ -1,5 +1,5 @@
 import { SELF, env } from 'cloudflare:test';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import { BASE, uniqueEmail, loginAsAdmin, registerVerifyAndLoginApplicant } from './helpers';
 import { fakeFile, submittedSession } from './submissionFixtures';
 import { adminApi, attach, attachOk, auth, clinicianIdForEmail, decide, inProgress, loginAsSuperAdmin } from './workflowFixtures';
@@ -15,10 +15,18 @@ async function submitted(label: string) {
 }
 
 describe('workflow identifiers reach only what they name', () => {
+  // Two submitted applicants shared by the tests below: each test's own
+  // writes (a correction, an upload) are rolled back after it by the pool's
+  // isolated storage, so none leaks into the next — and the suite submits two
+  // applications instead of six. One hook each keeps either well inside the
+  // default hook timeout.
+  let a: Awaited<ReturnType<typeof submitted>>;
+  let b: Awaited<ReturnType<typeof submitted>>;
+  beforeAll(async () => { a = await submitted('idor-a'); });
+  beforeAll(async () => { b = await submitted('idor-b'); });
+
   it("an applicant can't read or change another applicant's session or corrections", async () => {
     const cookie = await loginAsAdmin();
-    const a = await submitted('idor-a');
-    const b = await submitted('idor-b');
     await decide(cookie, b.clinicianId, 'cpr_cert', 'needs_correction', 'Expired');
 
     expect((await SELF.fetch(`${BASE}/api/sessions/${b.latest.sessionId}/corrections`, { headers: auth(a.accessToken) })).status).toBe(404);
@@ -29,8 +37,6 @@ describe('workflow identifiers reach only what they name', () => {
 
   it('a correction opens only the named requirement of the named clinician', async () => {
     const cookie = await loginAsAdmin();
-    const a = await submitted('idor-req-a');
-    const b = await submitted('idor-req-b');
     await decide(cookie, a.clinicianId, 'cpr_cert', 'needs_correction', 'Expired');
 
     const api = adminApi(cookie);
@@ -47,8 +53,6 @@ describe('workflow identifiers reach only what they name', () => {
 
   it("another application's document id is not found through this application", async () => {
     const cookie = await loginAsAdmin();
-    const a = await submitted('idor-doc-a');
-    const b = await submitted('idor-doc-b');
     const bDoc = await env.DB.prepare('SELECT id FROM application_documents WHERE application_id = ? LIMIT 1').bind(b.applicationId).first<{ id: number }>();
     for (const kind of ['download', 'preview']) {
       expect((await SELF.fetch(`${BASE}/api/admin/application/${a.applicationId}/documents/${bDoc!.id}/${kind}`, { headers: { cookie } })).status).toBe(404);

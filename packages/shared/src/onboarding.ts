@@ -1,5 +1,6 @@
 import { defaultEmploymentApplicationData } from './employmentApplication';
 import type { I9DocumentReuse } from './documentAttachments';
+import type { PcsFormDraft, PcsFormSignature } from './forms';
 
 // ── Personal Info ─────────────────────────────────────────────────────────────
 export interface PersonalInfo {
@@ -401,6 +402,10 @@ export interface OnboardingFormData {
   /** I-9 List B / List C slots the applicant chose to fill with an upload from
    * the Identity Documents step. Server-owned — see documentAttachments.ts. */
   i9DocumentReuse?: I9DocumentReuse;
+  /** Server-owned: the applicant's signatures on live PCS forms (forms.ts), by form id. */
+  pcsForms?: Record<string, PcsFormSignature>;
+  /** Server-owned: unsigned questionnaire / checklist answers in progress, by form id. */
+  pcsFormDrafts?: Record<string, PcsFormDraft>;
 }
 
 // ── Step identifier ───────────────────────────────────────────────────────────

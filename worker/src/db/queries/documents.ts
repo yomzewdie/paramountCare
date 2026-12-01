@@ -66,6 +66,25 @@ export function insertDocumentIfNotExistsStmt(
     .bind(p.applicationId, p.objectKey, p.fileName, p.fileSize, p.uploadedAt, p.applicationId, p.objectKey);
 }
 
+/** A document the Worker generated for an application (a completed PCS
+ * form), recorded once per object key — the same race-safe conditional
+ * INSERT as insertDocumentIfNotExistsStmt, with its document type. */
+export function insertGeneratedDocumentIfNotExistsStmt(
+  db: D1Database,
+  p: InsertDocumentParams & { docType: string },
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO application_documents
+         (application_id, object_key, file_name, file_size, uploaded_at, doc_type)
+       SELECT ?, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM application_documents WHERE application_id = ? AND object_key = ?
+       )`,
+    )
+    .bind(p.applicationId, p.objectKey, p.fileName, p.fileSize, p.uploadedAt, p.docType, p.applicationId, p.objectKey);
+}
+
 /** A document recorded directly on a submitted application by staff (never
  * through an applicant's upload ledger), e.g. a Verified License. */
 export function insertAdminDocumentStmt(

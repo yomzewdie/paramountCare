@@ -18,7 +18,9 @@ import {
 } from '@/lib/admin-display';
 import { StatusBadge } from '../StatusBadge';
 import { VerifiedLicensePanel } from './VerifiedLicensePanel';
-import { ApplicantDocuments, GeneratedForms, ResumeActions } from './ApplicantDocuments';
+import { ApplicantDocuments, CompletedForms, GeneratedForms, ResumeActions } from './ApplicantDocuments';
+import { PcsFormResponses } from './PcsFormResponses';
+import { MissingArtifacts } from './MissingArtifacts';
 import type { ClinicianWorkflow } from '@/lib/clinician-workflow';
 import { AuditSection, DocumentReviewSection, WorkflowSection } from '../../clinicians/WorkflowSections';
 import { AuditHistory } from '../../clinicians/AuditHistory';
@@ -117,9 +119,13 @@ export function ApplicationDetailView({ app, workflow = null }: { app: Applicati
   // Current documents only; a file replaced during a targeted correction is
   // kept (submitted evidence) and listed apart.
   const current = app.documents.filter((d) => !d.supersededAt);
-  const replaced = app.documents.filter((d) => !!d.supersededAt);
+  // A PCS form's earlier revision is listed with its form (Completed PCS forms), not as a replaced upload.
+  const replaced = app.documents.filter((d) => !!d.supersededAt && !d.completedForm && !d.reviewedForm);
   // The generated I-9 / W-4 are shown under Generated forms, not as uploads.
-  const applicantDocuments = groupDocuments(current.filter((d) => !isVerifiedLicense(d) && !d.generatedForm));
+  const applicantDocuments = groupDocuments(current.filter((d) => !isVerifiedLicense(d) && !d.generatedForm && !d.completedForm && !d.reviewedForm));
+  const completedForms = current.filter((d) => !!d.completedForm);
+  const reviewedForms = current.filter((d) => !!d.reviewedForm);
+  const formResponses = app.formResponses ?? [];
   const generatedForm = (form: 'i9' | 'w4') => current.find((d) => d.generatedForm === form) ?? null;
   const source = { kind: 'application', applicationId: app.id } as const;
 
@@ -190,6 +196,7 @@ export function ApplicationDetailView({ app, workflow = null }: { app: Applicati
 
             <Section title="Generated forms" icon={FileSignature}>
               <div className="space-y-3">
+                <MissingArtifacts applicationId={app.id} missing={app.missingArtifacts ?? []} recoverable={app.recoverableArtifacts ?? []} />
                 <GeneratedForms
                   source={source}
                   forms={[
@@ -202,6 +209,18 @@ export function ApplicationDetailView({ app, workflow = null }: { app: Applicati
                 </p>
               </div>
             </Section>
+
+            {completedForms.length > 0 && (
+              <Section title="Completed PCS forms" icon={FileSignature}>
+                <CompletedForms source={source} documents={completedForms} earlier={app.documents.filter((d) => !!d.supersededAt && !!d.completedForm)} />
+                {formResponses.length > 0 && (
+                  <div className="mt-4 border-t border-slate-100 pt-3">
+                    <p className="mb-2 text-xs font-semibold text-slate-500">Answers</p>
+                    <PcsFormResponses applicationId={app.id} source={source} responses={formResponses} completed={completedForms} reviewed={reviewedForms} />
+                  </div>
+                )}
+              </Section>
+            )}
 
             <Section title="Verified License" icon={BadgeCheck}>
               <VerifiedLicensePanel applicationId={app.id} documents={verifiedLicenses} />

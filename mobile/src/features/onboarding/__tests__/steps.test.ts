@@ -54,8 +54,9 @@ describe('deriveProgress', () => {
     it('a shorter packet (icu_rn) is not penalized by a longer packet\'s (general_rn) step count — each packet has its own denominator', () => {
       const generalRn = deriveProgress('general_rn', {});
       const icuRn = deriveProgress('icu_rn', {});
-      expect(generalRn!.steps.length).toBe(getPacket('general_rn')!.steps.length);
-      expect(icuRn!.steps.length).toBe(getPacket('icu_rn')!.steps.length);
+      // Every packet step except PCS Forms, which is a step only where the Worker switches it on.
+      expect(generalRn!.steps.length).toBe(getPacket('general_rn')!.steps.length - 1);
+      expect(icuRn!.steps.length).toBe(getPacket('icu_rn')!.steps.length - 1);
       // general_rn has health_info_auth/patient_bill_of_rights/vaccine
       // declinations/jcaho_review/safety_exam that icu_rn's condensed flow omits.
       expect(icuRn!.steps.length).toBeLessThan(generalRn!.steps.length);

@@ -152,3 +152,55 @@ export function GeneratedForms({ source, forms }: { source: DocumentSource; form
     </div>
   );
 }
+
+const FORM_CATEGORY_LABELS: Record<string, string> = { general: 'General form', job_description: 'Job Description', skills_checklist: 'Skills Checklist' };
+
+/** Completed PCS forms: each official source PDF as the applicant completed
+ * and signed it — form name, category, source version and revision,
+ * completion date, with View (the secure in-portal viewer) and Download —
+ * and, under it, any earlier revision a correction replaced (kept). */
+export function CompletedForms({ source, documents, earlier = [] }: { source: DocumentSource; documents: DocumentRecord[]; earlier?: DocumentRecord[] }) {
+  const { openViewer, viewer } = useDocumentViewer(source);
+  const forms = documents.flatMap((doc) => (doc.completedForm ? [{ doc, form: doc.completedForm }] : []));
+  if (forms.length === 0) return <p className="text-sm text-slate-400 italic">No completed PCS forms yet.</p>;
+  return (
+    <div className="space-y-3">
+      {forms.map(({ doc, form }) => {
+        const previous = earlier
+          .flatMap((d) => (d.completedForm && d.completedForm.formId === form.formId ? [{ d, f: d.completedForm }] : []))
+          .sort((a, b) => b.f.revision - a.f.revision);
+        const category = form.category ? FORM_CATEGORY_LABELS[form.category] : null;
+        return (
+          <div key={doc.id} className="space-y-1">
+            <p className="text-sm font-semibold text-slate-700">{form.title}</p>
+            <p className="text-xs text-slate-500">
+              {category ? `${category} · ` : ''}Version {form.sourceVersion}{form.sourceRevision ? ` (PCS revised ${form.sourceRevision})` : ''} · revision {form.revision} · completed {formatDate(doc.uploadedAt)}
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" onClick={() => openViewer(form.title, [doc])} aria-label={`View ${form.title}`} className={linkClass}>
+                <Eye size={13} /> View
+              </button>
+              <a href={downloadUrl(source, doc.id)} download={doc.fileName} aria-label={`Download ${form.title}`} className={linkClass}>
+                <Download size={13} /> Download
+              </a>
+            </div>
+            {previous.map(({ d, f }) => (
+              <div key={d.id} className="flex flex-wrap items-center gap-3 pl-3 border-l border-slate-200">
+                <span className="text-xs text-slate-500">
+                  Earlier revision {f.revision} · completed {formatDate(d.uploadedAt)}{d.supersededAt ? ` · replaced ${formatDate(d.supersededAt)}` : ''}
+                </span>
+                <button type="button" onClick={() => openViewer(`${form.title} (revision ${f.revision})`, [d])} aria-label={`View ${form.title} revision ${f.revision}`} className={linkClass}>
+                  <Eye size={13} /> View
+                </button>
+                <a href={downloadUrl(source, d.id)} download={d.fileName} aria-label={`Download ${form.title} revision ${f.revision}`} className={linkClass}>
+                  <Download size={13} /> Download
+                </a>
+              </div>
+            ))}
+          </div>
+        );
+      })}
+      {viewer}
+    </div>
+  );
+}

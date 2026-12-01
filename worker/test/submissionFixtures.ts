@@ -1,6 +1,7 @@
 import { SELF, env } from 'cloudflare:test';
 import { expect } from 'vitest';
-import { getPacket, type PacketStep } from '@pcs/shared';
+import { formSourceKey, getOnboardingForm, getPacket, liveAssignedForms, type PacketStep } from '@pcs/shared';
+import { SYNTHETIC_CHECKLIST_V1_BASE64, SYNTHETIC_FORM_V1_BASE64, SYNTHETIC_FORM_V2_BASE64, SYNTHETIC_QUESTIONNAIRE_V1_BASE64, SYNTHETIC_RICH_CHECKLIST_V1_BASE64, SYNTHETIC_RICH_CHECKLIST_V2_BASE64 } from './fixtures/syntheticFormFixture';
 import { BASE } from './helpers';
 
 // M16 — building blocks for "walk an entire real packet to a genuinely
@@ -240,6 +241,21 @@ async function completeStep(accessToken: string, session: TestSession, step: Pac
       return patchStep(accessToken, current, {}, step.id);
     }
 
+    case 'pcs_forms': {
+      // Every live PCS form assigned to the applicant, signed through the
+      // real signing route (which also completes the step).
+      await provisionLiveFormSources();
+      let current = session;
+      // The forms active in the test environment (vitest.config.mts switches PCS Forms on).
+      for (const form of liveAssignedForms(current.formData, [SYNTHETIC_FORM])) {
+        const res = await signForm(accessToken, current, form.id);
+        const body = (await res.json()) as TestSession;
+        if (res.status !== 200) throw new Error(`signing ${form.id} failed: ${JSON.stringify(body)}`);
+        current = body;
+      }
+      return current;
+    }
+
     case 'exam':
       // Optional (safety_exam) — deliberately never completed by this
       // helper, so tests exercising it prove it's genuinely non-blocking.
@@ -359,4 +375,85 @@ export async function setPersonalInfoFirstName(sessionId: string, firstName: str
   const formData = JSON.parse(row!.form_data_json) as { personalInfo: Record<string, unknown> };
   formData.personalInfo.firstName = firstName;
   await env.DB.prepare('UPDATE onboarding_sessions SET form_data_json = ? WHERE session_id = ?').bind(JSON.stringify(formData), sessionId).run();
+}
+
+// ── PCS forms ────────────────────────────────────────────────────────────
+
+/** The synthetic test form (registry testOnly) — the one form active in tests. */
+export const SYNTHETIC_FORM = 'synthetic_read_sign';
+
+/** The synthetic form's source PDF for a version (1 or 2; 2 is current). */
+export const syntheticFormBytes = (version: 1 | 2 = 2) =>
+  Uint8Array.from(atob(version === 1 ? SYNTHETIC_FORM_V1_BASE64 : SYNTHETIC_FORM_V2_BASE64), (ch) => ch.charCodeAt(0));
+
+/** The synthetic questionnaire and skills checklist (registry testOnly), active only where a test switches them on. */
+export const SYNTHETIC_QUESTIONNAIRE = 'synthetic_questionnaire';
+export const SYNTHETIC_CHECKLIST = 'synthetic_skills_checklist';
+/** Two versions; rating columns, an in-row Yes/No and an optional text table (OR / Med-Surg / RRT shapes). */
+export const SYNTHETIC_RICH_CHECKLIST = 'synthetic_rich_checklist';
+
+const decode = (b64: string) => Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+export const syntheticQuestionnaireBytes = () => decode(SYNTHETIC_QUESTIONNAIRE_V1_BASE64);
+export const syntheticChecklistBytes = () => decode(SYNTHETIC_CHECKLIST_V1_BASE64);
+
+/** Puts every synthetic form's sources where ops would — every version, at its versioned key. */
+export async function provisionLiveFormSources(): Promise<void> {
+  const sources: [string, number, Uint8Array][] = [
+    [SYNTHETIC_FORM, 1, syntheticFormBytes(1)], [SYNTHETIC_FORM, 2, syntheticFormBytes(2)],
+    [SYNTHETIC_QUESTIONNAIRE, 1, syntheticQuestionnaireBytes()], [SYNTHETIC_CHECKLIST, 1, syntheticChecklistBytes()],
+    [SYNTHETIC_RICH_CHECKLIST, 1, decode(SYNTHETIC_RICH_CHECKLIST_V1_BASE64)], [SYNTHETIC_RICH_CHECKLIST, 2, decode(SYNTHETIC_RICH_CHECKLIST_V2_BASE64)],
+  ];
+  for (const [formId, version, bytes] of sources) {
+    const form = getOnboardingForm(formId);
+    if (!form) throw new Error(`${formId} missing from the registry`);
+    const key = formSourceKey(form, version);
+    if (!key) throw new Error(`no key for ${formId} version ${version}`);
+    if (!(await env.UPLOADS_BUCKET.head(key))) await env.UPLOADS_BUCKET.put(key, bytes, { httpMetadata: { contentType: 'application/pdf' } });
+  }
+}
+
+/** Complete, valid answers for a synthetic questionnaire / checklist (none for Read + Sign). */
+export function validSyntheticAnswers(formId: string): Record<string, unknown> {
+  if (formId === SYNTHETIC_QUESTIONNAIRE) return { answers: { used_before: 'yes', shift: 'evening', colors: ['red', 'green'] }, explanations: { used_before_describe: 'Once, in training.' } };
+  if (formId === SYNTHETIC_CHECKLIST) return { answers: { a01: '0', a02: '1', a03: '2', b01: '2', b02: '1', b03: '0' } };
+  if (formId === SYNTHETIC_RICH_CHECKLIST) {
+    return {
+      answers: { 'a01.a': '2', 'a01.b': '0', 'a02.b': '1', 'a03.a': '2', 'a03:choice': 'no', 'a04.a': '1', 'a04.b': '2' },
+      explanations: { 'rich_table.r1': 'First detail', 'rich_table.other1.label': 'Extra item', 'rich_table.other1.value': 'Extra detail' },
+    };
+  }
+  return {};
+}
+
+/** PUT /api/sessions/:id/forms/:formId/signature, as the app sends it. */
+export async function signForm(
+  accessToken: string,
+  session: TestSession,
+  formId: string,
+  body: Record<string, unknown> = {},
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  const form = getOnboardingForm(formId);
+  return SELF.fetch(`${BASE}/api/sessions/${session.sessionId}/forms/${formId}/signature`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}`, ...headers },
+    body: JSON.stringify({ revision: session.revision, sourceVersion: form?.source?.version ?? 1, acknowledged: true, typedSignature: 'Jane Doe', ...body }),
+  });
+}
+
+/** Makes a submitted application look as it would have before submission records and PCS forms existed:
+ * no frozen record or signatures in its snapshot or session, no PCS form step state or documents. */
+export async function makeHistoricalApplication(applicationId: string): Promise<void> {
+  const app = await env.DB.prepare('SELECT payload_json FROM applications WHERE application_id = ?').bind(applicationId).first<{ payload_json: string }>();
+  const payload = JSON.parse(app?.payload_json ?? '{}');
+  delete payload.submissionRecord;
+  delete payload.pcsForms;
+  await env.DB.prepare('UPDATE applications SET payload_json = ? WHERE application_id = ?').bind(JSON.stringify(payload), applicationId).run();
+  const row = await env.DB.prepare('SELECT form_data_json, step_states_json FROM onboarding_sessions WHERE application_id = ?').bind(applicationId).first<{ form_data_json: string; step_states_json: string }>();
+  const formData = JSON.parse(row?.form_data_json ?? '{}');
+  delete formData.pcsForms;
+  const stepStates = JSON.parse(row?.step_states_json ?? '{}');
+  delete stepStates.pcs_forms;
+  await env.DB.prepare('UPDATE onboarding_sessions SET form_data_json = ?, step_states_json = ? WHERE application_id = ?').bind(JSON.stringify(formData), JSON.stringify(stepStates), applicationId).run();
+  await env.DB.prepare(`DELETE FROM application_documents WHERE application_id = ? AND doc_type LIKE 'form:%'`).bind(applicationId).run();
 }

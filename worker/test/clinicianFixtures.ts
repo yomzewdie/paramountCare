@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { getPacket } from '@pcs/shared';
+import { getPacket, ONBOARDING_FORMS } from '@pcs/shared';
 import { TEST_ADMIN_ID } from './setup';
 import {
   DECLINING_VACCINE, SAFETY_ALL_TRUE, SIGNED_ACK, VALID_EMPLOYMENT_APPLICATION, VALID_I9, VALID_PERSONAL_INFO, VALID_REFERENCE, VALID_W4,
@@ -45,7 +45,14 @@ export function completeFormData(packetId: string): Record<string, unknown> {
     else if (step.config?.hasDeclination) acknowledgements[step.id] = DECLINING_VACCINE;
     else if (step.type === 'acknowledgement' || step.type === 'internal_form' || step.type === 'government_form') acknowledgements[step.id] = SIGNED_ACK;
   }
-  return { ...formData, acknowledgements, employmentReferences: references };
+  // The live PCS forms (forms.ts), signed on their current source version.
+  const pcsForms: Record<string, unknown> = {};
+  for (const form of ONBOARDING_FORMS) {
+    if (form.live && form.source) {
+      pcsForms[form.id] = { sourceVersion: form.source.version, sourceSha256: form.source.sha256, acknowledged: true, typedSignature: 'Jane Doe', signedAt: '2026-11-30T20:00:00.000Z', signedDate: '2026-11-30' };
+    }
+  }
+  return { ...formData, acknowledgements, employmentReferences: references, pcsForms };
 }
 
 /** `completeFormData` with every vaccine answered "providing proof" and no proof uploaded. */

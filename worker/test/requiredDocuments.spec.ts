@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   I9_IDENTITY_REQUIREMENT, computeOverallCompletion, defaultFormData, getPacket, requiredDocumentGroups, reviewableRequirements, stepsInForce,
-  summarizeRequiredDocuments, validateDocuments,
+  summarizeRequiredDocuments, validateDocuments, parsePcsFormsActivation,
   type OnboardingFormData,
 } from '@pcs/shared';
 import { completeFormData, fileRef, withAllVaccinesProvidingProof, withoutDocuments } from './clinicianFixtures';
@@ -162,8 +162,9 @@ describe('reusing an Identity Documents upload for the I-9', () => {
 
 describe('applications submitted before Identity Documents existed', () => {
   const complete = completeFormData('general_rn');
-  const before = withoutDocuments(complete, ['identityDocuments']);
-  const stepStates = Object.fromEntries(packet.steps.filter((s) => s.required && s.id !== 'identity_documents' && s.id !== 'review').map((s) => [s.id, 'completed']));
+  // As stored before either later-added step existed: no identity documents, no PCS form signatures.
+  const before = Object.fromEntries(Object.entries(withoutDocuments(complete, ['identityDocuments'])).filter(([key]) => key !== 'pcsForms'));
+  const stepStates = Object.fromEntries(packet.steps.filter((s) => s.required && !s.addedLater && s.id !== 'review').map((s) => [s.id, 'completed']));
 
   it('are not held to the new step: no new requirement, nothing owed, still 100%', () => {
     const asSubmitted = stepsInForce(packet, { status: 'submitted', stepStates });
@@ -174,15 +175,16 @@ describe('applications submitted before Identity Documents existed', () => {
   });
 
   it('an in-progress session, even with every other step done, must complete it', () => {
-    const inProgress = stepsInForce(packet, { status: 'active', stepStates });
-    expect(inProgress).toBe(packet);
+    const inProgress = stepsInForce(packet, { status: 'active', stepStates }, parsePcsFormsActivation('true'));
+    // The official JCAHO Guidelines Review (active here) takes the old acknowledgement step's place.
+    expect(inProgress.steps.map((s) => s.id)).toEqual(packet.steps.map((s) => s.id).filter((id) => id !== 'jcaho_review'));
     expect(summarizeRequiredDocuments(requiredDocumentGroups(inProgress, before))).toEqual({ total: 6, completed: 4, remaining: 2 });
   });
 
   it('a submission that did complete it keeps it; every original step always applies', () => {
-    const withIt = stepsInForce(packet, { status: 'submitted', stepStates: { ...stepStates, identity_documents: 'completed' } });
-    expect(withIt).toBe(packet);
+    const withIt = stepsInForce(packet, { status: 'submitted', stepStates: { ...stepStates, identity_documents: 'completed', pcs_forms: 'completed' } }, parsePcsFormsActivation('true'));
+    expect(withIt.steps.map((s) => s.id)).toEqual(packet.steps.map((s) => s.id));
     // Odd stored state never drops an original requirement.
-    expect(stepsInForce(packet, { status: 'submitted', stepStates: {} }).steps.filter((s) => s.id !== 'identity_documents')).toEqual(packet.steps.filter((s) => s.id !== 'identity_documents'));
+    expect(stepsInForce(packet, { status: 'submitted', stepStates: {} }).steps.filter((s) => !s.addedLater)).toEqual(packet.steps.filter((s) => !s.addedLater));
   });
 });

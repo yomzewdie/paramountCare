@@ -142,9 +142,10 @@ describe('onboarding [stepId] real-screen registry', () => {
       expect(packet.steps.find((s) => s.id === 'health_info_auth')).toBeUndefined();
       const backgroundIdx = packet.steps.findIndex((s) => s.id === 'background_auth');
       const w4Idx = packet.steps.findIndex((s) => s.id === 'w4');
-      // w4 is the very next step after background_auth for these packets —
-      // no other required step sits between them.
-      expect(w4Idx).toBe(backgroundIdx + 1);
+      // w4 follows background_auth for these packets, with only the PCS
+      // Forms step between them.
+      expect(packet.steps[backgroundIdx + 1].id).toBe('pcs_forms');
+      expect(w4Idx).toBe(backgroundIdx + 2);
     }
   });
 
@@ -169,7 +170,9 @@ describe('onboarding [stepId] real-screen registry', () => {
       const packet = getPacket(packetId)!;
       const pborIdx = packet.steps.findIndex((s) => s.id === 'patient_bill_of_rights');
       const hepBIdx = packet.steps.findIndex((s) => s.id === 'hep_b_declination');
-      expect(hepBIdx).toBe(pborIdx + 1);
+      // With the PCS Forms step between them.
+      expect(packet.steps[pborIdx + 1].id).toBe('pcs_forms');
+      expect(hepBIdx).toBe(pborIdx + 2);
       // tdap/flu declinations immediately follow, ahead of w4/i9 — none of
       // the three are implemented except hep_b_declination (M13 §"earliest
       // missing step only").

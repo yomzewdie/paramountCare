@@ -243,3 +243,8 @@ export async function listSessions(
 
   return { sessions: data.results, total: count?.total ?? 0 };
 }
+
+/** The session that submitted an application (none for a historical web submission). */
+export async function findSessionByApplicationId(db: D1Database, applicationId: string): Promise<OnboardingSessionRow | null> {
+  return db.prepare('SELECT * FROM onboarding_sessions WHERE application_id = ? LIMIT 1').bind(applicationId).first<OnboardingSessionRow>();
+}

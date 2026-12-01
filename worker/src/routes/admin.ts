@@ -23,8 +23,21 @@ import { serveStoredFile } from '../services/storedFiles';
 import { publicAuditMetadata } from '../services/auditDisplay';
 import { payloadReferences, withoutStorageKeys } from '../services/applicationDetail';
 import { buildContentDisposition } from '../utils/contentDisposition';
+import { pcsFormsActivation } from '../services/pcsFormsActivation';
+import { artifactStatus } from '../services/applicationArtifacts';
+import { repairSubmittedApplication } from '../services/submission';
+import { findSessionByApplicationId } from '../db/queries/onboardingSessions';
 import { generateVerifiedLicenseObjectKey } from '../utils/objectKey';
-import { POSITION_OPTIONS, SPECIALTY_OPTIONS, VERIFIED_LICENSE_DOC_TYPE, isOptionValue } from '@pcs/shared';
+import {
+  ADMIN_TIME_ZONE, ONBOARDING_FORMS, POSITION_OPTIONS, SPECIALTY_OPTIONS, VERIFIED_LICENSE_DOC_TYPE, completedFormDocType, formContent, getOnboardingForm, isOptionValue,
+  isoDateInTimeZone, parseCompletedFormKey, parseReviewedFormKey, reviewedFormDocType, reviewedFormKey, sanitizeFormAnswers, type PcsFormSignature,
+} from '@pcs/shared';
+import { z } from 'zod';
+import { formLayout } from '../services/formLayouts';
+import { renderReviewerSignoff } from '../services/formPdf';
+import { putOnce } from '../services/writeOnce';
+import { insertGeneratedDocumentIfNotExistsStmt } from '../db/queries/documents';
+import { pacificDateTime } from '../services/completedForms';
 import { loadClinicianSession, loadClinicianSources } from '../db/queries/clinicians';
 import { VERIFICATION_KINDS, VERIFICATION_STATUSES, findClinicianRecordByUserId, type VerificationKind, type VerificationStatus } from '../db/queries/clinicianRecords';
 import { REVIEW_STATUSES, findReviewsForClinician, type ReviewStatus } from '../db/queries/documentReviews';
@@ -161,7 +174,7 @@ function parseClinicianQuery(c: Context<AppEnv>): ParsedClinicianQuery {
 admin.get('/clinicians', async (c) => {
   const parsed = parseClinicianQuery(c);
   if (!parsed.ok) return c.json({ error: parsed.error }, 400);
-  const clinicians = buildClinicians(await loadClinicianSources(c.env.DB));
+  const clinicians = buildClinicians(await loadClinicianSources(c.env.DB), pcsFormsActivation(c.env));
   return c.json(queryClinicians(clinicians, parsed.query));
 });
 
@@ -177,7 +190,7 @@ admin.get('/sessions/:sessionId', async (c) => {
   if (!loaded) return c.json({ error: 'Onboarding session not found' }, 404);
   const record = loaded.session.user_id !== null ? await findClinicianRecordByUserId(c.env.DB, loaded.session.user_id) : null;
   const reviews = record ? await findReviewsForClinician(c.env.DB, record.id) : [];
-  return c.json(onboardingSummary(loaded.session, loaded.application, loaded.invites, loaded.uploads, record, reviews));
+  return c.json(onboardingSummary(loaded.session, loaded.application, loaded.invites, loaded.uploads, record, reviews, pcsFormsActivation(c.env)));
 });
 
 // ── /api/admin/clinicians/:id/* — the recruiter workflow ─────────────────────
@@ -194,6 +207,56 @@ function generatedFormOf(applicationId: string, objectKey: string): 'i9' | 'w4' 
   if (objectKey === `w4/${applicationId}/w4-2026-signed.pdf`) return 'w4';
   return null;
 }
+
+/** A completed PCS form document: only an exact key under this application,
+ * for a registered form, recorded under that form's document type. */
+function completedFormOf(applicationId: string, objectKey: string, docType: string | null) {
+  const ref = parseCompletedFormKey(applicationId, objectKey);
+  if (!ref || docType !== completedFormDocType(ref.formId)) return null;
+  const form = getOnboardingForm(ref.formId);
+  return form ? { formId: form.id, title: form.title, category: form.category, sourceVersion: ref.sourceVersion, revision: ref.revision, sourceRevision: form.source?.revision ?? null } : null;
+}
+
+/** A PCS Representative's signoff copy: an exact forms/reviewed key under this application. */
+function reviewedFormOf(applicationId: string, objectKey: string, docType: string | null) {
+  const ref = parseReviewedFormKey(applicationId, objectKey);
+  if (!ref || docType !== reviewedFormDocType(ref.formId)) return null;
+  const form = getOnboardingForm(ref.formId);
+  return form ? { formId: form.id, title: form.title, sourceVersion: ref.sourceVersion, revision: ref.revision } : null;
+}
+
+/**
+ * The structured answers behind each signed questionnaire / checklist, as the
+ * applicant last signed them (the current revision), with the content of the
+ * version signed — so staff can read ratings by section without the PDF.
+ */
+function formResponsesOf(formData: Record<string, unknown> | null) {
+  const signed = formData?.pcsForms && typeof formData.pcsForms === 'object' ? (formData.pcsForms as Record<string, unknown>) : {};
+  return Object.entries(signed).flatMap(([formId, raw]) => {
+    const form = getOnboardingForm(formId);
+    if (!form || !raw || typeof raw !== 'object') return [];
+    const sig = raw as PcsFormSignature;
+    const content = formContent(form.id, sig.sourceVersion);
+    if (!content) return [];
+    const clean = sanitizeFormAnswers(content, sig);
+    return [{ formId: form.id, title: form.title, type: form.type, sourceVersion: sig.sourceVersion, signedAt: sig.signedAt, signedDate: sig.signedDate, content, answers: clean.answers, explanations: clean.explanations ?? {} }];
+  });
+}
+
+// ── GET /api/admin/forms ─────────────────────────────────────────────────────
+//
+// The PCS onboarding form registry as data, for staff: every form, its
+// classification, source version and fingerprint, who it applies to, and its
+// open source/business gaps. No storage keys.
+admin.get('/forms', (c) => c.json({
+  // The synthetic test form exists only for the test environment.
+  forms: ONBOARDING_FORMS.filter((f) => !f.testOnly || c.env.ENVIRONMENT === 'test').map((f) => ({
+    id: f.id, title: f.title, category: f.category, type: f.type, classification: f.classification,
+    appliesTo: f.appliesTo, requirement: f.requirement, signatureRequired: f.signatureRequired, existingSteps: f.existingSteps,
+    source: f.source ? { version: f.source.version, revision: f.source.revision, pages: f.source.pages, sha256: f.source.sha256, textLayer: f.source.textLayer } : null,
+    gaps: f.gaps,
+  })),
+}));
 
 admin.get('/application/:id', async (c) => {
   const id = c.req.param('id');
@@ -219,6 +282,11 @@ admin.get('/application/:id', async (c) => {
     try { payload = JSON.parse(app.payload_json); } catch { payload = null; }
   }
   const references = payloadReferences(payload);
+  const submittingSession = await findSessionByApplicationId(db, id);
+  let sessionFormData: Record<string, unknown> | null = null;
+  if (submittingSession) {
+    try { sessionFormData = JSON.parse(submittingSession.form_data_json || '{}'); } catch { sessionFormData = {}; }
+  }
 
   return c.json({
     id:          app.application_id,
@@ -243,7 +311,18 @@ admin.get('/application/:id', async (c) => {
       // The signed I-9 / W-4 generated at submission (never an applicant
       // upload), so the portal can offer them under Generated forms.
       generatedForm: generatedFormOf(app.application_id, d.object_key),
+      // A completed PCS form (forms/completed/...), by its registered form,
+      // source version and revision — never its storage key.
+      completedForm: completedFormOf(app.application_id, d.object_key, d.doc_type),
+      // A PCS Representative's signoff copy of a completed form (a separate document).
+      reviewedForm: reviewedFormOf(app.application_id, d.object_key, d.doc_type),
     })),
+    // Structured questionnaire / checklist answers, for review by section.
+    formResponses: formResponsesOf(sessionFormData),
+    // Signed PDFs this application should carry but doesn't (a storage
+    // failure after submission) — repairable with POST .../artifacts/repair.
+    // From the requirements frozen at submission, whatever is switched on now.
+    ...artifactFields(artifactStatus({ applicationId: id, snapshot: payload, sessionFormData, documents: docs })),
     auditLogs: logs.map((l) => ({
       id:        l.id,
       action:    l.action,
@@ -251,6 +330,107 @@ admin.get('/application/:id', async (c) => {
       createdAt: l.created_at,
     })),
   });
+});
+
+// ── POST /api/admin/application/:id/artifacts/repair ──────────────────────────
+//
+// Generates whatever signed PDFs the application is missing — the same
+// idempotent, write-once repair an applicant's retry runs, so recovery never
+// depends on the applicant coming back. Never overwrites a stored PDF and
+// never creates a duplicate; reports what is still missing.
+admin.post('/application/:id/artifacts/repair', async (c) => {
+  const id = c.req.param('id');
+  const app = await findApplicationById(c.env.DB, id);
+  if (!app) return c.json({ error: 'Application not found' }, 404);
+  const result = await repairSubmittedApplication(c.env, id);
+  if (result.kind === 'not_applicable') return c.json({ error: 'This application was not submitted through the onboarding app; there is nothing to generate.' }, 409);
+  const session = await findSessionByApplicationId(c.env.DB, id);
+  let sessionFormData: Record<string, unknown> | null = null;
+  try { sessionFormData = session ? JSON.parse(session.form_data_json || '{}') : null; } catch { sessionFormData = {}; }
+  let snapshot: unknown = null;
+  try { snapshot = app.payload_json ? JSON.parse(app.payload_json) : null; } catch { snapshot = null; }
+  const status = artifactFields(artifactStatus({ applicationId: id, snapshot, sessionFormData, documents: await findDocumentsByApplicationId(c.env.DB, id) }));
+  // Each artifact's outcome, with the exact reason for any that couldn't be generated.
+  if (result.kind === 'failed') return c.json({ error: 'Some signed forms could not be generated.', outcomes: result.outcomes, ...status }, 502);
+  return c.json({ result: result.kind, outcomes: result.outcomes, ...status });
+});
+
+/** The artifact status as the Admin Portal reads it. */
+function artifactFields(status: ReturnType<typeof artifactStatus>) {
+  return { missingArtifacts: status.missing, recoverableArtifacts: status.recoverable, artifactRequirementsRecorded: status.recorded };
+}
+
+// ── POST /api/admin/application/:id/forms/:formId/signoff ────────────────────
+//
+// The PCS Representative signs off a completed skills checklist: a NEW,
+// write-once document (forms/reviewed/...) — the applicant-signed revision
+// named in the request with the staff member's name and today's date (Paramount
+// Care's zone) on the source's own reviewer line. The applicant's PDF is never
+// altered; each applicant revision can be signed off once (409 after); nothing
+// here changes a review decision or clearance.
+const signoffSchema = z.object({
+  revision: z.number().int().positive(),
+  reviewerName: z.string().trim().min(1, 'Your name is required').max(120),
+});
+
+admin.post('/application/:id/forms/:formId/signoff', async (c) => {
+  const applicationId = c.req.param('id');
+  const payload = c.get('jwtPayload');
+  if (!payload) return c.json({ error: 'Unauthorized' }, 401);
+  const form = getOnboardingForm(c.req.param('formId'));
+  if (!form || form.type !== 'SKILLS_CHECKLIST') return c.json({ error: 'Form not found' }, 404);
+  let body: unknown;
+  try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+  const parsed = signoffSchema.safeParse(body);
+  if (!parsed.success) return c.json({ error: 'Validation failed', issues: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })) }, 422);
+
+  const app = await findApplicationById(c.env.DB, applicationId);
+  if (!app) return c.json({ error: 'Application not found' }, 404);
+  const docs = await findDocumentsByApplicationId(c.env.DB, applicationId);
+  const signedCopy = docs.find((d) => {
+    const ref = completedFormOf(applicationId, d.object_key, d.doc_type);
+    return ref?.formId === form.id && ref.revision === parsed.data.revision;
+  });
+  const ref = signedCopy ? parseCompletedFormKey(applicationId, signedCopy.object_key) : null;
+  if (!signedCopy || !ref) return c.json({ error: 'That signed copy of the form is not on this application.' }, 404);
+  if (signedCopy.superseded_at) return c.json({ error: 'The applicant has corrected this form since. Sign off the current copy.' }, 409);
+  const key = reviewedFormKey(applicationId, form.id, ref.sourceVersion, ref.revision);
+  if (docs.some((d) => d.object_key === key)) return c.json({ error: 'This copy has already been signed off.' }, 409);
+
+  const layout = formLayout(form.id, ref.sourceVersion);
+  if (!layout?.reviewerPlacements?.length) return c.json({ error: 'This form has no PCS Representative line to sign.' }, 409);
+  const object = await c.env.UPLOADS_BUCKET.get(signedCopy.object_key);
+  if (!object) return c.json({ error: 'The applicant\'s signed copy could not be read.' }, 502);
+  const now = new Date();
+  const reviewerDate = isoDateInTimeZone(now, ADMIN_TIME_ZONE) ?? now.toISOString().slice(0, 10);
+  const [y, m, d] = reviewerDate.split('-');
+  let pdfBytes: Uint8Array;
+  try {
+    pdfBytes = await renderReviewerSignoff(new Uint8Array(await object.arrayBuffer()), layout, {
+      reviewerName: parsed.data.reviewerName,
+      reviewerDate: `${m}/${d}/${y}`,
+      certification: `Reviewed for Paramount Care by ${parsed.data.reviewerName} on ${pacificDateTime(now.toISOString())} · applicant copy revision ${ref.revision}`,
+    });
+  } catch (e) {
+    console.error('[admin] signoff render failed:', e);
+    return c.json({ error: 'The signoff copy could not be generated.' }, 502);
+  }
+  const stored = await putOnce(c.env.UPLOADS_BUCKET, key, pdfBytes, 'application/pdf');
+  if (!stored) return c.json({ error: 'The signoff copy could not be stored. Please try again.' }, 502);
+  // Only the request that wrote the copy records it (a concurrent second one keeps the first's).
+  if (!stored.created) return c.json({ error: 'This copy has already been signed off.' }, 409);
+  const nowIso = now.toISOString();
+  await c.env.DB.batch([
+    insertGeneratedDocumentIfNotExistsStmt(c.env.DB, {
+      applicationId, objectKey: key, fileName: `${form.id}-v${ref.sourceVersion}-r${ref.revision}-signoff-${applicationId}.pdf`,
+      fileSize: stored.size, uploadedAt: nowIso, docType: reviewedFormDocType(form.id),
+    }),
+    insertAuditLogStmt(c.env.DB, {
+      applicationId, action: 'pcs_form_reviewed', createdAt: nowIso,
+      metadataJson: JSON.stringify({ adminId: payload.uid, formId: form.id, sourceVersion: ref.sourceVersion, revision: ref.revision, reviewerName: parsed.data.reviewerName }),
+    }),
+  ]);
+  return c.json({ reviewedForm: { formId: form.id, title: form.title, sourceVersion: ref.sourceVersion, revision: ref.revision }, reviewerDate }, 201);
 });
 
 // ── GET /api/admin/application/:id/i9-pdf ─────────────────────────────────────

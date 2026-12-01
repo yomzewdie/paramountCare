@@ -7,6 +7,7 @@ import { createSessionEnsurer } from '../ensureSession';
 import * as sessionApi from '../sessionApi';
 import { appError } from '../../../utils/errors';
 import type { SessionResponse } from '../sessionApi';
+import * as pcsFormsApi from '../../pcsForms/pcsFormsApi';
 
 // SessionContext creates its own ensurer per Provider instance (see
 // ensureSession.ts and SessionContext.tsx for why — no module-level
@@ -23,6 +24,7 @@ jest.mock('../sessionApi', () => ({
   getSession: jest.fn(),
   getCorrections: jest.fn(),
 }));
+jest.mock('../../pcsForms/pcsFormsApi', () => ({ ...jest.requireActual('../../pcsForms/pcsFormsApi'), signPcsForm: jest.fn(), savePcsFormDraft: jest.fn() }));
 
 const mockEnsure = jest.fn();
 const mockedUpdateSession = sessionApi.updateSession as jest.Mock;
@@ -563,5 +565,70 @@ describe('SessionContext corrections', () => {
       await result.current.removeDocument('cpr_cert');
     });
     expect(result.current.corrections[0].status).toBe('pending');
+  });
+});
+
+describe('signing a PCS form', () => {
+  const mockedSign = pcsFormsApi.signPcsForm as jest.Mock;
+
+  it('signs at the current revision and adopts the returned session', async () => {
+    mockEnsure.mockResolvedValue({ ok: true, session: fakeSession({ revision: 3 }) });
+    const { result } = renderHook(() => useSession(), { wrapper });
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    mockedSign.mockResolvedValue({ ok: true, data: fakeSession({ revision: 4, stepStates: { pcs_forms: 'completed' } }) });
+    let outcome: unknown;
+    await act(async () => { outcome = await result.current.signPcsForm?.('fingernail_policy', { sourceVersion: 1, typedSignature: 'Jane Doe' }); });
+    expect(mockedSign).toHaveBeenCalledWith('sess-1', 'fingernail_policy', { revision: 3, sourceVersion: 1, typedSignature: 'Jane Doe' });
+    expect(outcome).toMatchObject({ status: 'signed' });
+    expect(result.current.session?.revision).toBe(4);
+  });
+
+  it('on a revision conflict adopts the newer session and retries once with its revision', async () => {
+    mockEnsure.mockResolvedValue({ ok: true, session: fakeSession({ revision: 3 }) });
+    const { result } = renderHook(() => useSession(), { wrapper });
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    mockedSign
+      .mockResolvedValueOnce({ ok: false, kind: 'conflict', current: fakeSession({ revision: 7 }) })
+      .mockResolvedValueOnce({ ok: true, data: fakeSession({ revision: 8 }) });
+    await act(async () => { await result.current.signPcsForm?.('fingernail_policy', { sourceVersion: 1, typedSignature: 'Jane Doe' }); });
+    expect(mockedSign.mock.calls.map((c) => c[2].revision)).toEqual([3, 7]);
+    expect(result.current.session?.revision).toBe(8);
+  });
+
+  it('a changed source is reported, not retried', async () => {
+    mockEnsure.mockResolvedValue({ ok: true, session: fakeSession() });
+    const { result } = renderHook(() => useSession(), { wrapper });
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    mockedSign.mockResolvedValue({ ok: false, kind: 'source_changed' });
+    let outcome: unknown;
+    await act(async () => { outcome = await result.current.signPcsForm?.('fingernail_policy', { sourceVersion: 1, typedSignature: 'Jane Doe' }); });
+    expect(outcome).toEqual({ status: 'source_changed' });
+    expect(mockedSign).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('saving a PCS form draft', () => {
+  const mockedDraft = pcsFormsApi.savePcsFormDraft as jest.Mock;
+
+  it('a draft that meets a newer session adopts it and is NOT re-sent (it may be older than a signature just made)', async () => {
+    mockEnsure.mockResolvedValue({ ok: true, session: fakeSession({ revision: 3 }) });
+    const { result } = renderHook(() => useSession(), { wrapper });
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    mockedDraft.mockResolvedValueOnce({ ok: false, kind: 'conflict', current: fakeSession({ revision: 9 }) });
+    let outcome: unknown;
+    await act(async () => { outcome = await result.current.savePcsFormDraft?.('skills_checklist_icu', { sourceVersion: 1, answers: { a01: '1' } }); });
+    expect(outcome).toEqual({ status: 'conflict' });
+    expect(mockedDraft).toHaveBeenCalledTimes(1);
+    expect(result.current.session?.revision).toBe(9);
+  });
+
+  it('a saved draft adopts the returned session', async () => {
+    mockEnsure.mockResolvedValue({ ok: true, session: fakeSession({ revision: 3 }) });
+    const { result } = renderHook(() => useSession(), { wrapper });
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    mockedDraft.mockResolvedValueOnce({ ok: true, data: fakeSession({ revision: 4 }) });
+    await act(async () => { await result.current.savePcsFormDraft?.('skills_checklist_icu', { sourceVersion: 1, answers: { a01: '1' } }); });
+    expect(mockedDraft).toHaveBeenCalledWith('sess-1', 'skills_checklist_icu', { revision: 3, sourceVersion: 1, answers: { a01: '1' } });
+    expect(result.current.session?.revision).toBe(4);
   });
 });

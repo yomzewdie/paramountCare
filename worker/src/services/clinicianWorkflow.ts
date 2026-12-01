@@ -1,4 +1,7 @@
-import { I9_IDENTITY_REQUIREMENT, documentAttachmentsFor, i9ReuseSource } from '@pcs/shared';
+import { I9_IDENTITY_REQUIREMENT, documentAttachmentsFor, i9ReuseSource, type PcsFormsActivation } from '@pcs/shared';
+import { pcsFormsActivation } from './pcsFormsActivation';
+import { artifactStatus } from './applicationArtifacts';
+import { findApplicationById } from '../db/queries/applications';
 import {
   VERIFICATION_COLUMNS,
   VERIFICATION_KINDS,
@@ -20,7 +23,7 @@ import { findDocumentsByApplicationId, type DocumentRow } from '../db/queries/do
 import { findReviewsForClinician, type DocumentReviewRow } from '../db/queries/documentReviews';
 import { findAuditLogsForClinician, insertClinicianAuditIfChangedStmt, insertClinicianAuditStmt, type AuditLogRow } from '../db/queries/auditLogs';
 import { latestInviteByEmail, notStartedClinician, parseObject, sessionClinician, visibleSessionUploads, type ClinicianListItem } from './clinicians';
-import { applicantFirstName, requirementReviewStates, sendHeldCorrectionNotices, type RequirementReviewState } from './documentReviews';
+import { applicantFirstName, requirementReviewStates, sendHeldCorrectionNotices, submittedFormIdsOf, type RequirementReviewState } from './documentReviews';
 import { sendClearanceNotification } from './email';
 import { inviteStatus } from '../db/queries/onboardingInvites';
 import { toIsoTimestamp } from '../utils/time';
@@ -45,9 +48,13 @@ export interface ClinicianContext {
   /** The submitted application's documents, current and superseded. */
   applicationDocuments: DocumentRow[];
   reviews: DocumentReviewRow[];
+  /** PCS Forms activation in this environment (see shared forms.ts). */
+  pcsForms: PcsFormsActivation;
+  /** The submitted application's immutable snapshot (parsed payload), or null. */
+  applicationSnapshot: unknown;
 }
 
-export async function loadClinicianContext(db: D1Database, recordId: number): Promise<ClinicianContext | null> {
+export async function loadClinicianContext(db: D1Database, recordId: number, pcsForms: PcsFormsActivation): Promise<ClinicianContext | null> {
   const record = await findClinicianRecord(db, recordId);
   if (!record) return null;
   const sessionId = record.user_id !== null ? await findSessionIdForUser(db, record.user_id) : null;
@@ -65,12 +72,19 @@ export async function loadClinicianContext(db: D1Database, recordId: number): Pr
     uploads: loaded?.uploads ?? [],
     applicationDocuments: application ? await findDocumentsByApplicationId(db, application.application_id) : [],
     reviews,
+    pcsForms,
+    applicationSnapshot: application ? parseSnapshot((await findApplicationById(db, application.application_id))?.payload_json) : null,
   };
+}
+
+function parseSnapshot(json: string | null | undefined): unknown {
+  if (!json) return null;
+  try { return JSON.parse(json); } catch { return null; }
 }
 
 export function clinicianListItem(ctx: ClinicianContext): ClinicianListItem {
   const invite = ctx.invites.find((i) => i.clinician_id === ctx.record.id) ?? latestInviteByEmail(ctx.invites).values().next().value;
-  if (ctx.session) return sessionClinician(ctx.session, ctx.application, invite, ctx.record, ctx.reviews);
+  if (ctx.session) return sessionClinician(ctx.session, ctx.application, invite, ctx.record, ctx.reviews, ctx.pcsForms);
   return notStartedClinician(`clinician:${ctx.record.id}`, ctx.record.email, invite, ctx.record);
 }
 
@@ -101,7 +115,10 @@ export type ReviewFileSource = 'application' | 'session' | null;
 export function documentReviews(ctx: ClinicianContext): { source: ReviewFileSource; requirements: RequirementReview[] } {
   if (!ctx.session) return { source: null, requirements: [] };
   const formData = parseObject(ctx.session.form_data_json);
-  const states = requirementReviewStates(ctx.session.packet_id, formData, ctx.reviews, { status: ctx.session.status, stepStates: parseObject(ctx.session.step_states_json) });
+  const states = requirementReviewStates(
+    ctx.session.packet_id, formData, ctx.reviews, { status: ctx.session.status, stepStates: parseObject(ctx.session.step_states_json) },
+    submittedFormIdsOf(ctx.applicationSnapshot),
+  );
   const toFile = (f: { id: number; file_name: string; file_size: number; uploaded_at: string; doc_type: string | null }): ReviewFile => ({
     id: f.id, fileName: f.file_name, fileSize: f.file_size, uploadedAt: toIsoTimestamp(f.uploaded_at) ?? f.uploaded_at, docType: f.doc_type,
   });
@@ -115,10 +132,13 @@ export function documentReviews(ctx: ClinicianContext): { source: ReviewFileSour
     const current = ctx.applicationDocuments.filter((d) => !d.superseded_at && d.doc_type);
     return {
       source: 'application',
-      requirements: states.map((s) => ({
-        ...withReuse(s),
-        files: current.filter((d) => s.docTypes.includes(d.doc_type!)).sort((a, b) => order(a) - order(b) || a.id - b.id).map(toFile),
-      })),
+      requirements: states
+        .map((s) => ({
+          ...withReuse(s),
+          files: current.filter((d) => s.docTypes.includes(d.doc_type!)).sort((a, b) => order(a) - order(b) || a.id - b.id).map(toFile),
+        }))
+        // A signed PCS form is reviewed only as the completed PDF the application holds.
+        .filter((r) => !r.requirement.startsWith('form:') || r.files.length > 0),
     };
   }
   const uploads = visibleSessionUploads(ctx.session, ctx.uploads);
@@ -158,6 +178,12 @@ export function blocksClearance(r: Pick<RequirementReview, 'required' | 'status'
 export function clearanceChecklist(ctx: ClinicianContext): ClearanceItem[] {
   const { requirements } = documentReviews(ctx);
   const outstanding = requirements.filter(blocksClearance).map((r) => (r.required ? r.label : `${r.label} (correction requested)`));
+  // Signed PDFs missing after a storage failure (applicationArtifacts.ts).
+  // Only what this application was required to carry when it was submitted
+  // (its frozen record); a historical application is never newly blocked.
+  const missingSigned = ctx.application
+    ? artifactStatus({ applicationId: ctx.application.application_id, snapshot: ctx.applicationSnapshot, sessionFormData: ctx.session ? parseObject(ctx.session.form_data_json) : null, documents: ctx.applicationDocuments }).missing
+    : [];
   return [
     { key: 'submitted', label: 'Onboarding application submitted', met: !!ctx.application },
     { key: 'not_on_hold', label: 'Not on hold', met: !ctx.record.on_hold_at },
@@ -167,6 +193,12 @@ export function clearanceChecklist(ctx: ClinicianContext): ClearanceItem[] {
       label: 'Required documents accepted, and requested corrections resolved',
       met: !!ctx.application && outstanding.length === 0,
       detail: outstanding,
+    },
+    {
+      key: 'signed_forms',
+      label: 'Signed forms generated',
+      met: !!ctx.application && missingSigned.length === 0,
+      detail: missingSigned.map((m) => m.label),
     },
   ];
 }
@@ -235,8 +267,9 @@ export async function setVerificationStatus(db: D1Database, ctx: ClinicianContex
   return changed ? { ok: true } : { ok: false, status: 409, error: 'This status was changed by someone else. Refresh and try again.' };
 }
 
-/** Never overridable: someone who hasn't submitted, or is On Hold, can't be cleared. */
-const HARD_BLOCKS = new Set(['submitted', 'not_on_hold']);
+/** Never overridable: someone who hasn't submitted, is On Hold, or whose
+ * signed forms are missing (repair them instead — Admin can) can't be cleared. */
+const HARD_BLOCKS = new Set(['submitted', 'not_on_hold', 'signed_forms']);
 
 /** Whether a super_admin may clear despite what is incomplete: only when the
  * incomplete items are all overridable. */
@@ -325,8 +358,8 @@ export type ClearanceEmail = 'sent' | 'failed';
  * never undoes the clearance: it is audited, and shown to the recruiter, so
  * they can let the applicant know another way. No retry is scheduled.
  */
-export async function notifyClearance(env: { DB: D1Database; RESEND_API_KEY?: string }, recordId: number): Promise<ClearanceEmail> {
-  const ctx = await loadClinicianContext(env.DB, recordId);
+export async function notifyClearance(env: { DB: D1Database; RESEND_API_KEY?: string; PCS_FORMS_ENABLED?: string; PCS_FORMS_ACTIVE_FORMS?: string }, recordId: number): Promise<ClearanceEmail> {
+  const ctx = await loadClinicianContext(env.DB, recordId, pcsFormsActivation(env));
   if (!ctx?.record.cleared_at) return 'failed';
   let outcome: ClearanceEmail = 'sent';
   let reason: string | null = null;

@@ -45,6 +45,13 @@ export default defineWorkersConfig({
 					},
 					bindings: {
 						ENVIRONMENT: 'test',
+						// The suites exercise PCS Forms switched ON (the deployed default is off —
+						// wrangler.jsonc); pcsFormsActivation.spec.ts runs the app with it off.
+						PCS_FORMS_ENABLED: 'true',
+						// Only the synthetic test form (registry testOnly, active only in this
+						// environment): no PCS source PDF is needed in Git or in CI. The real
+						// sources are checked locally — docs/FORMS_SOURCE_MANAGEMENT.md.
+						PCS_FORMS_ACTIVE_FORMS: 'synthetic_read_sign',
 						ADMIN_JWT_SECRET: 'test-only-jwt-signing-secret-not-for-production-use',
 						// Deliberately a different string from ADMIN_JWT_SECRET above (not
 						// reused) — same domain-separation reasoning as production, see

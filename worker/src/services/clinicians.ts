@@ -16,7 +16,9 @@ import {
   startOfDayInTimeZone,
   stepsInForce,
   summarizeRequiredDocuments,
+  pcsFormsProgress,
   type OnboardingFormData,
+  type PcsFormsActivation,
   type RequiredDocumentSummary,
   type StepCompletion,
 } from '@pcs/shared';
@@ -194,12 +196,14 @@ export function clinicianProfile(rawEmploymentApplication: unknown): Pick<Clinic
 export function sessionProgress(
   packetId: string,
   formData: Record<string, unknown>,
-  session?: { status?: string | null; stepStates?: Record<string, unknown> | null },
+  session: { status?: string | null; stepStates?: Record<string, unknown> | null } | undefined,
+  pcsForms: PcsFormsActivation,
 ): { completionPercent: number | null; requiredDocuments: RequiredDocumentSummary | null } {
   const current = getPacket(packetId);
   if (!current) return { completionPercent: null, requiredDocuments: null };
-  // A submitted application is held to the steps it was submitted under.
-  const packet = session ? stepsInForce(current, session) : current;
+  // A submitted application is held to the steps it was submitted under, and
+  // PCS Forms applies only where this environment has it switched on.
+  const packet = stepsInForce(current, session ?? {}, pcsForms);
   try {
     const shaped = { ...defaultFormData, ...formData } as unknown as OnboardingFormData;
     return {
@@ -232,12 +236,13 @@ export function sessionClinician(
   session: ClinicianSessionRow,
   application: ClinicianApplicationRow | null,
   invite: ClinicianInviteRow | undefined,
-  record: ClinicianRecordRow | null = null,
-  reviews: readonly DocumentReviewRow[] = [],
+  record: ClinicianRecordRow | null,
+  reviews: readonly DocumentReviewRow[],
+  pcsForms: PcsFormsActivation,
 ): ClinicianListItem {
   const formData = parseObject(session.form_data_json);
   const inForce = { status: session.status, stepStates: parseObject(session.step_states_json) };
-  const progress = sessionProgress(session.packet_id, formData, inForce);
+  const progress = sessionProgress(session.packet_id, formData, inForce, pcsForms);
   const submitted = session.status === 'submitted' || !!application;
   const profile = clinicianProfile(formData.employmentApplication);
   return {
@@ -262,18 +267,23 @@ export function sessionClinician(
     documentCount: application ? application.document_count : null,
     invitation: invitationOf(invite),
     ...workflowFields(record),
-    documentReview: record ? reviewSummary(session.packet_id, formData, reviews, inForce) : null,
+    documentReview: record ? reviewSummary(session.packet_id, formData, reviews, inForce, completedFormIds(application)) : null,
   };
 }
+
+/** The PCS forms whose completed PDF the application holds (its immutable documents). */
+const completedFormIds = (application: ClinicianApplicationRow | null): string[] =>
+  (application?.completed_form_types ?? '').split(',').filter((t) => t.startsWith('form:')).map((t) => t.slice(5));
 
 function reviewSummary(
   packetId: string,
   formData: Record<string, unknown>,
   reviews: readonly DocumentReviewRow[],
   session: { status?: string | null; stepStates?: Record<string, unknown> | null },
+  submittedFormIds: readonly string[],
 ): DocumentReviewSummary | null {
   try {
-    return summarizeReviewStates(requirementReviewStates(packetId, formData, reviews, session));
+    return summarizeReviewStates(requirementReviewStates(packetId, formData, reviews, session, submittedFormIds));
   } catch (e) {
     console.warn('[clinicians] could not evaluate document reviews:', e);
     return null;
@@ -358,7 +368,7 @@ function latestInviteByClinician(invites: readonly ClinicianInviteRow[]): Map<nu
 }
 
 /** Every clinician, once each. */
-export function buildClinicians(sources: ClinicianSources): ClinicianListItem[] {
+export function buildClinicians(sources: ClinicianSources, pcsForms: PcsFormsActivation): ClinicianListItem[] {
   const invitesByEmail = latestInviteByEmail(sources.invites);
   const invitesByRecord = latestInviteByClinician(sources.invites);
   const applications = new Map(sources.applications.map((a) => [a.application_id, a]));
@@ -382,7 +392,7 @@ export function buildClinicians(sources: ClinicianSources): ClinicianListItem[] 
     if (email) accountEmails.add(email);
     const record = recordFor(session.user_id, email);
     const application = session.application_id ? applications.get(session.application_id) ?? null : null;
-    clinicians.push(sessionClinician(session, application, inviteFor(record, email), record, record ? reviewsByRecord.get(record.id) ?? [] : []));
+    clinicians.push(sessionClinician(session, application, inviteFor(record, email), record, record ? reviewsByRecord.get(record.id) ?? [] : [], pcsForms));
   }
   for (const user of sources.usersWithoutSession) {
     const email = emailKey(user.email);
@@ -608,10 +618,11 @@ export function onboardingSummary(
   application: ClinicianApplicationRow | null,
   invites: readonly ClinicianInviteRow[],
   uploads: readonly SessionUploadRow[],
-  record: ClinicianRecordRow | null = null,
-  reviews: readonly DocumentReviewRow[] = [],
+  record: ClinicianRecordRow | null,
+  reviews: readonly DocumentReviewRow[],
+  pcsForms: PcsFormsActivation,
 ): OnboardingSummary {
-  const clinician = sessionClinician(session, application, latestInviteByEmail(invites).values().next().value, record, reviews);
+  const clinician = sessionClinician(session, application, latestInviteByEmail(invites).values().next().value, record, reviews, pcsForms);
   const documents = visibleSessionUploads(session, uploads).map((u) => ({
     id: u.id, docType: u.doc_type, fileName: u.file_name, fileSize: u.file_size, uploadedAt: toIsoTimestamp(u.uploaded_at) ?? u.uploaded_at,
   }));
@@ -620,10 +631,16 @@ export function onboardingSummary(
 
   const formData = parseObject(session.form_data_json);
   const stepStates = parseObject(session.step_states_json);
-  const packet = stepsInForce(current, { status: session.status, stepStates });
+  const packet = stepsInForce(current, { status: session.status, stepStates }, pcsForms);
   let completions: Record<string, StepCompletion> = {};
   try {
-    completions = computeStepCompletion({ ...defaultFormData, ...formData } as unknown as OnboardingFormData);
+    const shaped = { ...defaultFormData, ...formData } as unknown as OnboardingFormData;
+    completions = computeStepCompletion(shaped);
+    const pcsStep = packet.steps.find((s) => s.type === 'pcs_forms');
+    if (pcsStep) {
+      const { completed, total } = pcsFormsProgress(shaped, pcsStep.config?.pcsFormIds ?? [], { specialtyPackages: pcsStep.config?.pcsSpecialtyPackages ?? false });
+      completions[pcsStep.id] = { step: pcsStep.id, completed, total, percent: total === 0 ? 100 : Math.round((completed / total) * 100) };
+    }
   } catch (e) {
     console.warn('[clinicians] could not evaluate step completion:', e);
   }

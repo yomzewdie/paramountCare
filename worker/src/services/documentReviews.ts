@@ -1,6 +1,8 @@
 import {
+  completedFormDocType,
   docTypesForRequirement,
   documentRequirementLabel,
+  getOnboardingForm,
   getPacket,
   hasStoredDocument,
   requirementForDocType,
@@ -21,6 +23,7 @@ import {
 import { insertClinicianAuditIfChangedStmt, insertClinicianAuditStmt } from '../db/queries/auditLogs';
 import { sendDocumentCorrectionRequest } from './email';
 import { isDocumentActiveForSubmission } from './vaccineProof';
+import { readSubmissionRecord } from './completedForms';
 
 // ── Document review ──────────────────────────────────────────────────────────
 //
@@ -58,6 +61,12 @@ export function requirementReviewStates(
   formData: Record<string, unknown>,
   reviews: readonly DocumentReviewRow[],
   session?: { status?: string | null; stepStates?: Record<string, unknown> | null },
+  /**
+   * For a submitted application, the PCS forms it was submitted with — from
+   * its immutable records (the submission record, or its completed PDFs),
+   * never from session data the applicant can still change.
+   */
+  submittedFormIds: readonly string[] = [],
 ): RequirementReviewState[] {
   const current = getPacket(packetId);
   if (!current) return [];
@@ -65,14 +74,18 @@ export function requirementReviewStates(
   const acknowledgements = formData.acknowledgements as Parameters<typeof isDocumentActiveForSubmission>[1];
   const stored = hasStoredDocument(formData);
   const has = (docType: string) => stored(docType) && isDocumentActiveForSubmission(docType, acknowledgements);
-  return reviewableRequirements(packet, formData, has).map((group) => {
+  const groups: { key: string; required: boolean; docTypes: string[]; hasFiles: boolean }[] = [
+    ...reviewableRequirements(packet, formData, has).map((g) => ({ key: g.key, required: g.required, docTypes: g.docTypes, hasFiles: g.docTypes.some(has) })),
+    ...(session?.status === 'submitted' ? reviewableSubmittedForms(submittedFormIds) : []),
+  ];
+  return groups.map((group) => {
     const review = reviews.find((r) => r.requirement === group.key);
     return {
       requirement: group.key,
       label: documentRequirementLabel(group.key),
       required: group.required,
       docTypes: group.docTypes,
-      hasFiles: group.docTypes.some(has),
+      hasFiles: group.hasFiles,
       status: review?.status ?? 'pending',
       note: review?.note ?? null,
       reviewedAt: review?.reviewed_at ?? null,
@@ -83,6 +96,24 @@ export function requirementReviewStates(
       updatedAt: review?.updated_at ?? null,
     };
   });
+}
+
+/**
+ * Submitted PCS forms whose answers staff review (skills checklists): optional
+ * requirements ("form:<formId>") — Pending until reviewed, never required for
+ * clearance, and a correction on one blocks clearance only while it is open,
+ * like any optional requirement. A correction is answered by re-signing the
+ * form in the app, not by uploading.
+ */
+function reviewableSubmittedForms(formIds: readonly string[]): { key: string; required: boolean; docTypes: string[]; hasFiles: boolean }[] {
+  return [...new Set(formIds)]
+    .filter((id) => getOnboardingForm(id)?.type === 'SKILLS_CHECKLIST')
+    .map((id) => ({ key: completedFormDocType(id), required: false, docTypes: [completedFormDocType(id)], hasFiles: true }));
+}
+
+/** The PCS forms a submitted application's record requires (its frozen submission record). */
+export function submittedFormIdsOf(snapshot: unknown): string[] {
+  return (readSubmissionRecord(snapshot)?.requiredArtifacts ?? []).flatMap((a) => (a.kind === 'pcs_form' ? [a.formId] : []));
 }
 
 export interface DocumentReviewSummary {

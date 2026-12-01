@@ -30,7 +30,8 @@ interface CorrectionSession {
 
 export async function reconcileCorrectionDocuments(db: D1Database, session: CorrectionSession, clinicianId: number): Promise<void> {
   if (!session.application_id || session.user_id === null) return;
-  const open = (await findReviewsForClinician(db, clinicianId)).filter((r) => r.correction_open);
+  // A PCS form's correction is re-signed in the app (its own revision), never reconciled as uploads.
+  const open = (await findReviewsForClinician(db, clinicianId)).filter((r) => r.correction_open && !r.requirement.startsWith('form:'));
   if (open.length === 0) return;
 
   let formData: Record<string, unknown> = {};

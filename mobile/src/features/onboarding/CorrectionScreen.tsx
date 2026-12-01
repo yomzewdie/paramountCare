@@ -53,6 +53,11 @@ export function correctionDocTypes(docTypes: string[], formData: Record<string, 
   return (withFiles.length > 0 ? withFiles : docTypes).filter((docType) => correctionSlotFor(docType) !== null);
 }
 
+/** A PCS form under correction ("form:<formId>") is corrected by re-signing it, never by uploading. */
+export function correctionFormId(requirement: string): string | null {
+  return requirement.startsWith('form:') ? requirement.slice(5) || null : null;
+}
+
 /** What the applicant is doing here, in their words: correcting one requested
  * document — after submission, without reopening anything else. */
 export function correctionIntro(status: string, submitted: boolean): string {
@@ -92,6 +97,25 @@ export default function CorrectionScreen({ requirement }: { requirement: string 
           This document no longer needs a correction.
         </Text>
         <Button label="Back to Home" onPress={done} />
+      </Screen>
+    );
+  }
+
+  const formId = correctionFormId(requirement);
+  if (formId) {
+    return (
+      <Screen footer={<Button label="Done" onPress={done} />}>
+        <Text style={[theme.typography.caption, { color: theme.colors.primary, fontWeight: '700', marginBottom: theme.spacing.xs }]}>FORM CORRECTION</Text>
+        <Text style={[theme.typography.title, { color: theme.colors.text, marginBottom: theme.spacing.sm }]}>{correction.label}</Text>
+        {correction.note ? <Text style={[theme.typography.body, { color: theme.colors.text, marginBottom: theme.spacing.sm }]}>{correction.note}</Text> : null}
+        <Text style={[theme.typography.body, { color: theme.colors.textMuted, marginBottom: theme.spacing.md }]}>
+          {correction.status === 'needs_correction'
+            ? 'Paramount Care asked you to review and sign this form again. Your earlier signed copy stays on record; the rest of your application is unchanged.'
+            : 'Thanks — your updated form was sent back for review.'}
+        </Text>
+        {correction.status === 'needs_correction' ? (
+          <Button label="Open the form" onPress={() => router.push({ pathname: '/onboarding/forms/[formId]', params: { formId } })} />
+        ) : null}
       </Screen>
     );
   }

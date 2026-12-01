@@ -35,7 +35,11 @@
 	// environment's own wrangler.jsonc block MUST override this to
 	// "production" — see routes/invites.ts's use of it as a fail-safe against
 	// ever emailing an applicant a localhost invitation link.
-	"vars": { "ENVIRONMENT": "development" },
+	// PCS_FORMS_ENABLED: PCS Forms (packages/shared/src/forms.ts) is OFF unless
+	// exactly "true". Optional PCS_FORMS_ACTIVE_FORMS narrows the live forms
+	// (comma-separated ids). Switch on per environment only after the matching
+	// mobile build is installed and the sources are in that bucket.
+	"vars": { "ENVIRONMENT": "development", "PCS_FORMS_ENABLED": "false", "PCS_FORMS_SPECIALTY_ENABLED": "false" },
 	// Real, isolated UAT environment (mobile UAT phase). Deploys as a
 	// separate Worker script ("worker-uat", Wrangler's standard
 	// {name}-{env} convention) against its own D1 database and R2 bucket —
@@ -70,7 +74,7 @@
 			// with `wrangler secret put INVITE_CODE_SECRET --env uat` (never
 			// committed). See services/inviteCode.ts for why it must stay
 			// stable across deployments once set.
-			"vars": { "ENVIRONMENT": "uat" }
+			"vars": { "ENVIRONMENT": "uat", "PCS_FORMS_ENABLED": "false", "PCS_FORMS_SPECIALTY_ENABLED": "false" }
 		}
 	}
 	/**

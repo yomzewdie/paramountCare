@@ -76,3 +76,29 @@ export const submitSessionSchema = z.object({
   revision: z.number().int().nonnegative('revision must be a non-negative integer'),
 });
 export type SubmitSessionPayload = z.infer<typeof submitSessionSchema>;
+
+// PUT /api/sessions/:sessionId/forms/:formId/signature — sign a live PCS
+// Read + Sign form. `sourceVersion` is the version the applicant's viewer
+// displayed; it must still be the form's current version. The server sets
+// the time and date itself; the client never supplies them.
+const formAnswersShape = {
+  // Checked against the form's own content (shared formContent.ts) by the route.
+  answers: z.record(z.string().max(64), z.union([z.string().max(64), z.array(z.string().max(64)).max(50)])).optional(),
+  explanations: z.record(z.string().max(64), z.string().max(2000)).optional(),
+};
+
+export const signFormSchema = z.object({
+  revision: z.number().int().positive(),
+  sourceVersion: z.number().int().positive(),
+  acknowledged: z.literal(true),
+  typedSignature: z.string().trim().min(1, 'Your typed signature is required').max(200),
+  ...formAnswersShape,
+});
+
+// PUT /api/sessions/:sessionId/forms/:formId/draft — unsigned questionnaire /
+// checklist answers saved as the applicant goes (save/resume).
+export const formDraftSchema = z.object({
+  revision: z.number().int().positive(),
+  sourceVersion: z.number().int().positive(),
+  ...formAnswersShape,
+});

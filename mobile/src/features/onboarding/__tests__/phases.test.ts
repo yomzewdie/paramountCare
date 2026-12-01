@@ -267,3 +267,27 @@ describe('findCurrentPhaseId', () => {
     expect(findCurrentPhaseId(groups, progress.nextStep?.id)).toBe('safety_review');
   });
 });
+
+describe('PCS Forms follows the server switch', () => {
+  const authorizations = (features?: Parameters<typeof deriveProgress>[4]) =>
+    groupStepsIntoPhases(deriveProgress('general_rn', {}, undefined, 'active', features)!.steps).find((g) => g.id === 'authorizations')!.steps.map((s) => s.id);
+
+  it('is not a step when the Worker has it off, or says nothing (an older Worker)', () => {
+    expect(authorizations()).not.toContain('pcs_forms');
+    expect(authorizations({ pcsForms: { enabled: false, formIds: [] } })).not.toContain('pcs_forms');
+  });
+
+  it('is a step in Authorizations & Acknowledgements when the Worker switches it on', () => {
+    expect(authorizations({ pcsForms: { enabled: true, formIds: ['fingernail_policy'] } })).toEqual([
+      'application_statement', 'background_auth', 'health_info_auth', 'patient_bill_of_rights', 'pcs_forms',
+    ]);
+    const icu = groupStepsIntoPhases(deriveProgress('icu_rn', {}, undefined, 'active', { pcsForms: { enabled: true, formIds: ['fingernail_policy'] } })!.steps);
+    expect(icu.find((g) => g.id === 'authorizations')!.steps.map((s) => s.id)).toEqual(['application_statement', 'background_auth', 'pcs_forms']);
+  });
+
+  it('when on, unsigned forms keep the step from completing; a signed one completes it', () => {
+    const on = { pcsForms: { enabled: true, formIds: ['fingernail_policy'] } };
+    const unsigned = deriveProgress('general_rn', { pcs_forms: 'completed' }, {}, 'active', on)!;
+    expect(unsigned.steps.find((s) => s.id === 'pcs_forms')!.completed).toBe(false);
+  });
+});

@@ -14,6 +14,7 @@ import {
 } from './employmentApplication';
 import { isValidIsoDate } from './dates';
 import { i9SlotFilled } from './documentAttachments';
+import { pcsFormsProgress } from './forms';
 import { validateEmploymentApplication, validatePersonalInfo } from './validation';
 
 export interface StepCompletion {
@@ -203,6 +204,13 @@ function identityDocumentsCompletion(data: OnboardingFormData['uploadedDocuments
   return { step: 'identity_documents', completed, total: 2, percent: pct(completed, 2) };
 }
 
+// The PCS Forms step: required live forms assigned to the applicant, signed
+// on their current source version (forms.ts).
+function pcsFormsCompletion(data: OnboardingFormData, activeFormIds: readonly string[] = [], specialtyPackages = false): StepCompletion {
+  const { completed, total } = pcsFormsProgress(data, activeFormIds, { specialtyPackages });
+  return { step: 'pcs_forms', completed, total, percent: pct(completed, total) };
+}
+
 function acknowledgementsCompletion(
   data: OnboardingFormData,
   stepId: string,
@@ -266,6 +274,7 @@ export function computeStepCompletion(data: OnboardingFormData): Record<string, 
     'identity_documents':     identityDocumentsCompletion(data.uploadedDocuments),
     'documents':              documentsCompletion(data.uploadedDocuments, data),
     'resume':                 resumeCompletion(data.resumeDocument),
+    'pcs_forms':              pcsFormsCompletion(data),
     'review':                 { step: 'review', completed: 1, total: 1, percent: 100 },
   };
 }
@@ -294,6 +303,10 @@ export function computeStepCompletion(data: OnboardingFormData): Record<string, 
  */
 export function computeOverallCompletion(packet: OnboardingPacket, data: OnboardingFormData): number {
   const completions = computeStepCompletion(data);
+  // The PCS Forms step counts the forms active for this application, which
+  // only the packet as it applies to it (stepsInForce) carries.
+  const pcsStep = packet.steps.find((s) => s.type === 'pcs_forms');
+  if (pcsStep) completions[pcsStep.id] = pcsFormsCompletion(data, pcsStep.config?.pcsFormIds ?? [], pcsStep.config?.pcsSpecialtyPackages === true);
   const contentSteps = packet.steps.filter(
     (s) => s.required && s.type !== 'review' && completions[s.id] !== undefined,
   );

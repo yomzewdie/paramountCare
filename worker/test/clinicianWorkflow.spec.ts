@@ -1,3 +1,4 @@
+import { parsePcsFormsActivation } from '@pcs/shared';
 import { SELF, env } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
 import { BASE, uniqueEmail, loginAsAdmin, registerVerifyAndLoginApplicant } from './helpers';
@@ -629,7 +630,7 @@ describe('clearance', () => {
     const c = await submittedClinician('race');
     const id = c.clinicianId;
     const cleared = async () => (await env.DB.prepare('SELECT cleared_at FROM clinicians WHERE id = ?').bind(id).first<{ cleared_at: string | null }>())!.cleared_at;
-    const read = async () => (await loadClinicianContext(env.DB, id))!;
+    const read = async () => (await loadClinicianContext(env.DB, id, parsePcsFormsActivation('true')))!;
     const cprReview = (d: Detail) => d.documentReviews.requirements.find((r) => r.requirement === 'cpr_cert')!;
     let detail = await makeClearable(cookie, id);
 

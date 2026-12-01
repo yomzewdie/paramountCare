@@ -63,3 +63,10 @@ id_ed25519.pub
 # (non-local) config is ever added under .claude/ later.
 .DS_Store
 .claude/settings.local.json
+
+# PCS source PDFs — local staging only. The canonical, versioned copies live in
+# the private R2 bucket (forms/sources/<formId>/v<version>.pdf); the registry
+# (packages/shared/src/forms.ts) pins each one by sha256. See
+# docs/FORMS_SOURCE_MANAGEMENT.md.
+/docs/Forms/
+scripts/form-extraction/out/

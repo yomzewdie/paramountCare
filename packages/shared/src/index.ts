@@ -7,3 +7,5 @@ export * from './dates';
 export * from './phone';
 export * from './validation';
 export * from './completion';
+export * from './forms';
+export * from './formContent';

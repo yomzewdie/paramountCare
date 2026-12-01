@@ -27,8 +27,15 @@ export interface SessionResponse {
    * directly, never recomputed client-side, so the server stays the single
    * source of truth for this number (M4 instructions §10). */
   completionPercent: number | null;
+  /** Server-controlled features (absent from an older Worker: everything off). */
+  features?: SessionFeatures;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SessionFeatures {
+  /** specialtyPackages: Job Descriptions / Skills Checklists by specialty (absent: off). */
+  pcsForms?: { enabled: boolean; formIds?: string[]; specialtyPackages?: boolean };
 }
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: AppError };

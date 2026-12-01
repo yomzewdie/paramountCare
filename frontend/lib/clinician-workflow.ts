@@ -3,7 +3,7 @@
 // calls that change it. Every rule (what blocks clearance, which documents
 // can be reviewed) is decided by the Worker; nothing here recalculates it.
 
-import { documentRequirementLabel } from '@pcs/shared';
+import { documentRequirementLabel, getOnboardingForm } from '@pcs/shared';
 import { VERIFICATIONS, verificationStatusLabel, type ClinicianListItem, type ReviewStatus, type VerificationKind, type VerificationStatus } from './clinicians';
 
 export interface ClearanceItem {
@@ -168,6 +168,20 @@ export function describeAuditEvent(action: string, metadata: Record<string, unkn
     case 'application_submitted': return { title: 'Application submitted', details: [] };
     case 'i9_pdf_generated': return { title: 'Signed I-9 generated', details: [] };
     case 'w4_pdf_generated': return { title: 'Signed W-4 generated', details: [] };
+    case 'pcs_form_completed': {
+      const form = typeof m.formId === 'string' ? getOnboardingForm(m.formId) : null;
+      return {
+        title: `Completed PCS form recorded${form ? `: ${form.title}` : ''}`,
+        details: details(typeof m.sourceVersion === 'number' && typeof m.revision === 'number' && `Source version ${m.sourceVersion}, revision ${m.revision}`),
+      };
+    }
+    case 'pcs_form_reviewed': {
+      const form = typeof m.formId === 'string' ? getOnboardingForm(m.formId) : null;
+      return {
+        title: `Signed off by PCS Representative${form ? `: ${form.title}` : ''}`,
+        details: details(text('reviewerName'), typeof m.revision === 'number' && `Applicant copy revision ${m.revision}`),
+      };
+    }
     case 'verified_license_uploaded': return { title: 'Verified License uploaded', details: details(text('fileName')) };
     case 'verified_license_replaced': return { title: 'Verified License replaced', details: details(text('fileName')) };
     case 'verified_license_removed': return { title: 'Verified License removed', details: details(text('fileName')) };

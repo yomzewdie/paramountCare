@@ -19,6 +19,7 @@ import VaccineDeclinationScreen from '../../../src/features/onboarding/VaccineDe
 import DirectDepositScreen from '../../../src/features/onboarding/DirectDepositScreen';
 import DocumentsScreen from '../../../src/features/onboarding/DocumentsScreen';
 import IdentityDocumentsScreen from '../../../src/features/onboarding/IdentityDocumentsScreen';
+import PcsFormsScreen from '../../../src/features/pcsForms/PcsFormsScreen';
 import ResumeScreen from '../../../src/features/onboarding/ResumeScreen';
 import SafetyAcknowledgementsScreen from '../../../src/features/onboarding/SafetyAcknowledgementsScreen';
 import ReviewScreen from '../../../src/features/onboarding/ReviewScreen';
@@ -154,6 +155,7 @@ export const REAL_STEP_SCREENS: Partial<Record<string, React.ComponentType>> = {
   flu_declination: VaccineDeclinationScreen,
   direct_deposit: DirectDepositScreen,
   identity_documents: IdentityDocumentsScreen,
+  pcs_forms: PcsFormsScreen,
   documents: DocumentsScreen,
   safety_acknowledgements: SafetyAcknowledgementsScreen,
   jcaho_review: AcknowledgementScreen,

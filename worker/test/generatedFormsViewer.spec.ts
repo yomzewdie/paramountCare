@@ -1,5 +1,5 @@
 import { SELF } from 'cloudflare:test';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import { BASE, uniqueEmail, loginAsAdmin, registerVerifyAndLoginApplicant } from './helpers';
 import { submittedSession } from './submissionFixtures';
 
@@ -27,9 +27,16 @@ const docUrl = (applicationId: string, documentId: number | string, kind: 'previ
   `${BASE}/api/admin/application/${applicationId}/documents/${documentId}/${kind}`;
 
 describe('generated I-9 / W-4 in the Admin document viewer', () => {
+  // Every test here only reads, so two submitted applications serve them all
+  // (one hook each, well inside the default hook timeout) instead of five.
+  let a: Awaited<ReturnType<typeof submitted>>;
+  let b: Awaited<ReturnType<typeof submitted>>;
+  beforeAll(async () => { a = await submitted('gen-a'); });
+  beforeAll(async () => { b = await submitted('gen-b'); });
+
   it('the detail response tags exactly the generated forms, without any storage key', async () => {
     const cookie = await loginAsAdmin();
-    const { applicationId } = await submitted('gen-tag');
+    const { applicationId } = a;
     const { text, documents } = await detail(applicationId, cookie);
     expect(documents.filter((d) => d.generatedForm === 'i9').map((d) => d.fileName)).toEqual([`I9-Section1-${applicationId}.pdf`]);
     expect(documents.filter((d) => d.generatedForm === 'w4').map((d) => d.fileName)).toEqual([`W4-${applicationId}.pdf`]);
@@ -39,7 +46,7 @@ describe('generated I-9 / W-4 in the Admin document viewer', () => {
 
   it.each(['i9', 'w4'] as const)('the %s previews inline as a PDF and downloads as the original', async (form) => {
     const cookie = await loginAsAdmin();
-    const { applicationId } = await submitted(`gen-view-${form}`);
+    const { applicationId } = a;
     const doc = (await detail(applicationId, cookie)).documents.find((d) => d.generatedForm === form)!;
 
     const preview = await SELF.fetch(docUrl(applicationId, doc.id, 'preview'), { headers: { cookie } });
@@ -71,8 +78,6 @@ describe('generated I-9 / W-4 in the Admin document viewer', () => {
 
   it('anonymous callers and applicants are refused; another application or an unknown id is not found', async () => {
     const cookie = await loginAsAdmin();
-    const a = await submitted('gen-a');
-    const b = await submitted('gen-b');
     const aI9 = (await detail(a.applicationId, cookie)).documents.find((d) => d.generatedForm === 'i9')!;
     const bW4 = (await detail(b.applicationId, cookie)).documents.find((d) => d.generatedForm === 'w4')!;
 

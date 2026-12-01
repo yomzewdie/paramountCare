@@ -1,5 +1,6 @@
 import type { OnboardingFormData } from './onboarding';
 import type { OnboardingPacket, PacketStep } from './packets';
+import { ONBOARDING_FORMS, PCS_FORMS_DISABLED, getOnboardingForm, type PcsFormsActivation } from './forms';
 import {
   DIRECT_DEPOSIT_DOC_TYPE,
   DRIVERS_LICENSE_DOC_TYPE,
@@ -113,10 +114,36 @@ export function i9IdentityDocTypes(formData: FormDataLike): string[] {
  * blocker to an application that was already submitted. Every other step —
  * and every step of a session still in progress — applies as always.
  */
-export function stepsInForce(packet: OnboardingPacket, session: { status?: string | null; stepStates?: Record<string, unknown> | null }): OnboardingPacket {
-  if (session.status !== 'submitted') return packet;
-  const steps = packet.steps.filter((step) => !step.addedLater || session.stepStates?.[step.id] === 'completed');
-  return steps.length === packet.steps.length ? packet : { ...packet, steps };
+export function stepsInForce(
+  packet: OnboardingPacket,
+  session: { status?: string | null; stepStates?: Record<string, unknown> | null },
+  pcsForms: PcsFormsActivation = PCS_FORMS_DISABLED,
+): OnboardingPacket {
+  // PCS Forms applies only where the environment has it switched on (forms.ts
+  // activation), and then with that environment's active forms.
+  // A step an active PCS form supersedes (e.g. the old in-app JCAHO
+  // acknowledgement, replaced by the official Guidelines Review) is not asked
+  // for again while that form is active.
+  const replaced = new Set(pcsForms.enabled
+    ? ONBOARDING_FORMS.filter((f) => pcsForms.formIds.includes(f.id)).flatMap((f) => f.replacesSteps ?? [])
+    : []);
+  let changed = false;
+  const steps: PacketStep[] = [];
+  for (const step of packet.steps) {
+    if (step.type === 'pcs_forms') {
+      changed = true;
+      if (!pcsForms.enabled) continue;
+      steps.push({ ...step, config: { ...step.config, pcsFormIds: [...pcsForms.formIds], pcsSpecialtyPackages: pcsForms.specialtyPackages } });
+      continue;
+    }
+    // ...but a submitted application that completed it keeps it: what it was submitted under never changes.
+    if (replaced.has(step.id) && !(session.status === 'submitted' && session.stepStates?.[step.id] === 'completed')) { changed = true; continue; }
+    steps.push(step);
+  }
+  const held = session.status === 'submitted'
+    ? steps.filter((step) => !step.addedLater || session.stepStates?.[step.id] === 'completed')
+    : steps;
+  return !changed && held.length === packet.steps.length ? packet : { ...packet, steps: held };
 }
 
 /** Every document requirement active for this applicant, across the packet's required steps. */
@@ -179,5 +206,7 @@ export const DOCUMENT_REQUIREMENT_LABELS: Readonly<Record<string, string>> = {
 };
 
 export function documentRequirementLabel(requirement: string): string {
+  // A PCS form under review ("form:<formId>") is named by its title.
+  if (requirement.startsWith('form:')) return getOnboardingForm(requirement.slice(5))?.title ?? requirement;
   return DOCUMENT_REQUIREMENT_LABELS[requirement] ?? requirement;
 }

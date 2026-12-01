@@ -5,9 +5,15 @@ import { requireAuth } from '../middleware/requireAuth';
 import { requireApplicant } from '../middleware/requireApplicant';
 import {
   createSessionSchema, updateSessionSchema, associateDocumentSchema, removeDocumentSchema, submitSessionSchema,
-  reuseDocumentSchema, stopReusingDocumentSchema,
+  reuseDocumentSchema, stopReusingDocumentSchema, signFormSchema, formDraftSchema,
 } from '../schemas/sessions';
 import { generateSessionId } from '../utils/sessionId';
+import { buildInlineContentDisposition } from '../utils/contentDisposition';
+import { loadFormSource } from '../services/formSources';
+import { pcsFormsActivation } from '../services/pcsFormsActivation';
+import { nextCompletedFormRevision, persistCompletedForm, readSubmissionRecord, renderFormVersion } from '../services/completedForms';
+import { findApplicationById } from '../db/queries/applications';
+import { renderViewerPage, viewerContentSecurityPolicy, viewerNonce } from '../services/formViewer';
 import {
   MAX_ATTACHMENTS_PER_DOCUMENT,
   RESUME_DOC_TYPE,
@@ -29,6 +35,24 @@ import {
   reusableSourceForI9DocType,
   stepsInForce,
   withI9Reuse,
+  assignOnboardingForms,
+  getOnboardingForm,
+  liveAssignedForms,
+  normalizeEmploymentApplication,
+  pcsFormStatus,
+  currentPcsFormSignature,
+  validatePcsForms,
+  pcsFormsAssignmentIssue,
+  ASSIGNMENT_ISSUE_MESSAGES,
+  completedFormDocType,
+  formContent,
+  sanitizeFormAnswers,
+  validateFormAnswers,
+  type FormAssignment,
+  type OnboardingFormDefinition,
+  type PcsFormDraft,
+  type PcsFormSignature,
+  type PcsFormsActivation,
   type OnboardingFormData,
   type UploadedFile,
 } from '@pcs/shared';
@@ -44,6 +68,7 @@ import { deleteOwnedUpload } from '../services/documents';
 import { RESUME_CONTENT_TYPES } from './uploads';
 import { submitSession } from '../services/submission';
 import { findClinicianRecordByUserId } from '../db/queries/clinicianRecords';
+import { findReviewsForClinician } from '../db/queries/documentReviews';
 import { isObjectPromoted } from '../db/queries/documents';
 import { reconcileCorrectionDocuments } from '../services/corrections';
 import { hasOpenCorrection, openCorrections, recordApplicantDocumentChange } from '../services/documentReviews';
@@ -71,14 +96,15 @@ sessions.use('*', requireApplicant);
 
 // ── Serialization ────────────────────────────────────────────────────────────
 
-function serializeSession(row: OnboardingSessionRow) {
+function serializeSession(c: Context<AppEnv>, row: OnboardingSessionRow) {
   let stepStates: Record<string, string> = {};
   let formData: Record<string, unknown> = {};
   try { stepStates = JSON.parse(row.step_states_json || '{}'); } catch { /* leave {} */ }
   try { formData = JSON.parse(row.form_data_json || '{}'); } catch { /* leave {} */ }
 
   const packet = getPacket(row.packet_id);
-  const completionPercent = packet ? computeOverallCompletion(stepsInForce(packet, { status: row.status, stepStates }), withDefaults(formData)) : null;
+  const pcsForms = pcsFormsActivation(c.env);
+  const completionPercent = packet ? computeOverallCompletion(stepsInForce(packet, { status: row.status, stepStates }, pcsForms), withDefaults(formData)) : null;
 
   return {
     sessionId: row.session_id,
@@ -94,6 +120,9 @@ function serializeSession(row: OnboardingSessionRow) {
     applicationId: row.application_id,
     revision: row.revision,
     completionPercent,
+    // Server-controlled features the app follows (additive: older builds
+    // ignore it). PCS Forms is shown only when this environment has it on.
+    features: { pcsForms: { enabled: pcsForms.enabled, formIds: [...pcsForms.formIds], specialtyPackages: pcsForms.specialtyPackages } },
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -151,14 +180,14 @@ async function loadOwnedSession(
 // authoritative session and stop trying to apply its stale edit — a
 // distinct `reason: 'submitted'` field lets a caller tell the two apart
 // without needing a whole new response shape).
-function rejectIfSubmitted(session: OnboardingSessionRow): Response | null {
+function rejectIfSubmitted(c: Context<AppEnv>, session: OnboardingSessionRow): Response | null {
   if (session.status !== 'submitted') return null;
   return Response.json(
     {
       error: 'Conflict',
       reason: 'submitted',
       message: 'This application has already been submitted and can no longer be edited.',
-      current: serializeSession(session),
+      current: serializeSession(c, session),
     },
     { status: 409 },
   );
@@ -249,7 +278,25 @@ const SERVER_OWNED_FORM_DATA_KEYS = [
   'directDepositProofDocument',
   'documentAttachments',
   'i9DocumentReuse',
+  'pcsForms',
+  'pcsFormDrafts',
 ] as const;
+
+// Step states only the server sets: the PCS Forms step follows the
+// applicant's signatures (the signing route), so a client's full step-state
+// map — from any build, current or older — never changes it.
+const SERVER_OWNED_STEP_STATES = ['pcs_forms'] as const;
+
+function withServerOwnedStepStates(incoming: Record<string, string>, session: OnboardingSessionRow): Record<string, string> {
+  let stored: Record<string, string> = {};
+  try { stored = JSON.parse(session.step_states_json || '{}'); } catch { /* {} */ }
+  const out = { ...incoming };
+  for (const key of SERVER_OWNED_STEP_STATES) {
+    if (key in stored) out[key] = stored[key];
+    else delete out[key];
+  }
+  return out;
+}
 
 function withServerOwnedKeys(incoming: Record<string, unknown>, stored: Record<string, unknown>): Record<string, unknown> {
   const out = { ...incoming };
@@ -306,7 +353,7 @@ sessions.post('/', async (c) => {
   // later visit if an earlier attempt didn't finish.
   const session = await ensureCandidateResumePromoted(c.env, { userId: payload.uid, session: insertResult.session });
 
-  return c.json(serializeSession(session), insertResult.created ? 201 : 200);
+  return c.json(serializeSession(c, session), insertResult.created ? 201 : 200);
 });
 
 // ── GET /api/sessions/:sessionId/corrections ─────────────────────────────────
@@ -331,7 +378,7 @@ sessions.get('/mine', async (c) => {
   const row = await findActiveSessionForUser(c.env.DB, payload.uid);
   if (!row) return c.json({ error: 'No active session' }, 404);
 
-  return c.json(serializeSession(await ensureCandidateResumePromoted(c.env, { userId: payload.uid, session: row })));
+  return c.json(serializeSession(c, await ensureCandidateResumePromoted(c.env, { userId: payload.uid, session: row })));
 });
 
 // ── GET /api/sessions/:sessionId ──────────────────────────────────────────────
@@ -339,7 +386,7 @@ sessions.get('/mine', async (c) => {
 sessions.get('/:sessionId', async (c) => {
   const result = await loadOwnedSession(c, c.req.param('sessionId'));
   if (!result.ok) return result.response;
-  return c.json(serializeSession(result.session));
+  return c.json(serializeSession(c, result.session));
 });
 
 // ── PATCH /api/sessions/:sessionId — optimistic-concurrency partial update ──
@@ -372,7 +419,7 @@ sessions.patch('/:sessionId', async (c) => {
 
   const authResult = await loadOwnedSession(c, sessionId);
   if (!authResult.ok) return authResult.response;
-  const submittedBlock = rejectIfSubmitted(authResult.session);
+  const submittedBlock = rejectIfSubmitted(c, authResult.session);
   if (submittedBlock) return submittedBlock;
 
   let body: unknown;
@@ -467,12 +514,12 @@ sessions.patch('/:sessionId', async (c) => {
     lastName: p.lastName,
     email: p.email,
     phone: p.phone,
-    stepStatesJson: p.stepStates ? JSON.stringify(p.stepStates) : undefined,
+    stepStatesJson: p.stepStates ? JSON.stringify(withServerOwnedStepStates(p.stepStates, authResult.session)) : undefined,
     formDataJson: incomingFormData ? JSON.stringify(incomingFormData) : undefined,
   });
 
   if (updateResult.ok) {
-    return c.json(serializeSession(updateResult.session));
+    return c.json(serializeSession(c, updateResult.session));
   }
 
   if (updateResult.reason === 'not_found') {
@@ -487,7 +534,7 @@ sessions.patch('/:sessionId', async (c) => {
       error: 'Conflict',
       message: 'This session was updated elsewhere since you last read it.',
       currentRevision: updateResult.current.revision,
-      current: serializeSession(updateResult.current),
+      current: serializeSession(c, updateResult.current),
     },
     409,
   );
@@ -540,7 +587,7 @@ sessions.post('/:sessionId/documents/:docType', async (c) => {
   const authResult = await loadOwnedSession(c, sessionId);
   if (!authResult.ok) return authResult.response;
   const access = await documentAccess(c.env.DB, authResult.session, docType);
-  if (access === 'locked') return rejectIfSubmitted(authResult.session)!;
+  if (access === 'locked') return rejectIfSubmitted(c, authResult.session)!;
 
   let body: unknown;
   try {
@@ -650,7 +697,7 @@ sessions.post('/:sessionId/documents/:docType', async (c) => {
         error: 'Conflict',
         message: 'This session was updated elsewhere since you last read it.',
         currentRevision: updateResult.current.revision,
-        current: serializeSession(updateResult.current),
+        current: serializeSession(c, updateResult.current),
       },
       409,
     );
@@ -677,7 +724,7 @@ sessions.post('/:sessionId/documents/:docType', async (c) => {
   }
   await afterDocumentChange(c.env.DB, authResult.session, docType, updateResult.session);
 
-  return c.json(serializeSession(updateResult.session), 200);
+  return c.json(serializeSession(c, updateResult.session), 200);
 });
 
 // ── DELETE /api/sessions/:sessionId/documents/:docType — remove ────────────
@@ -698,7 +745,7 @@ sessions.delete('/:sessionId/documents/:docType', async (c) => {
   const authResult = await loadOwnedSession(c, sessionId);
   if (!authResult.ok) return authResult.response;
   const access = await documentAccess(c.env.DB, authResult.session, docType);
-  if (access === 'locked') return rejectIfSubmitted(authResult.session)!;
+  if (access === 'locked') return rejectIfSubmitted(c, authResult.session)!;
 
   let body: unknown;
   try {
@@ -756,7 +803,7 @@ sessions.delete('/:sessionId/documents/:docType', async (c) => {
         error: 'Conflict',
         message: 'This session was updated elsewhere since you last read it.',
         currentRevision: updateResult.current.revision,
-        current: serializeSession(updateResult.current),
+        current: serializeSession(c, updateResult.current),
       },
       409,
     );
@@ -768,7 +815,7 @@ sessions.delete('/:sessionId/documents/:docType', async (c) => {
   }
   await afterDocumentChange(c.env.DB, authResult.session, docType, updateResult.session);
 
-  return c.json(serializeSession(updateResult.session), 200);
+  return c.json(serializeSession(c, updateResult.session), 200);
 });
 
 // ── PUT/DELETE /api/sessions/:sessionId/documents/:docType/reuse ───────────
@@ -792,7 +839,7 @@ function readFormData(session: OnboardingSessionRow): Record<string, unknown> {
 
 function sessionConflict(c: Context<AppEnv>, current: OnboardingSessionRow) {
   return c.json(
-    { error: 'Conflict', message: 'This session was updated elsewhere since you last read it.', currentRevision: current.revision, current: serializeSession(current) },
+    { error: 'Conflict', message: 'This session was updated elsewhere since you last read it.', currentRevision: current.revision, current: serializeSession(c, current) },
     409,
   );
 }
@@ -811,7 +858,7 @@ sessions.put('/:sessionId/documents/:docType/reuse', async (c) => {
   const authResult = await loadOwnedSession(c, sessionId);
   if (!authResult.ok) return authResult.response;
   const access = await documentAccess(c.env.DB, authResult.session, docType);
-  if (access === 'locked') return rejectIfSubmitted(authResult.session)!;
+  if (access === 'locked') return rejectIfSubmitted(c, authResult.session)!;
 
   let body: unknown;
   try {
@@ -855,7 +902,7 @@ sessions.put('/:sessionId/documents/:docType/reuse', async (c) => {
   if (access === 'correction') await reconcileAfterCorrection(c.env.DB, updateResult.session);
   for (const staleKey of staleKeys) await retireDocument(c.env, { objectKey: staleKey, userId: payload.uid });
   await afterDocumentChange(c.env.DB, authResult.session, docType, updateResult.session);
-  return c.json(serializeSession(updateResult.session), 200);
+  return c.json(serializeSession(c, updateResult.session), 200);
 });
 
 sessions.delete('/:sessionId/documents/:docType/reuse', async (c) => {
@@ -870,7 +917,7 @@ sessions.delete('/:sessionId/documents/:docType/reuse', async (c) => {
   const authResult = await loadOwnedSession(c, sessionId);
   if (!authResult.ok) return authResult.response;
   const access = await documentAccess(c.env.DB, authResult.session, docType);
-  if (access === 'locked') return rejectIfSubmitted(authResult.session)!;
+  if (access === 'locked') return rejectIfSubmitted(c, authResult.session)!;
 
   let body: unknown;
   try {
@@ -885,7 +932,7 @@ sessions.delete('/:sessionId/documents/:docType/reuse', async (c) => {
 
   const storedFormData = readFormData(authResult.session);
   const nextFormData = withI9Reuse(storedFormData, docType, null);
-  if (JSON.stringify(nextFormData) === JSON.stringify(storedFormData)) return c.json(serializeSession(authResult.session), 200);
+  if (JSON.stringify(nextFormData) === JSON.stringify(storedFormData)) return c.json(serializeSession(c, authResult.session), 200);
   if (access === 'correction' && leavesRequiredDocumentEmpty(authResult.session, nextFormData, docType)) {
     return c.json({ error: 'Upload the corrected document before removing the last file — this document is required.' }, 422);
   }
@@ -900,7 +947,7 @@ sessions.delete('/:sessionId/documents/:docType/reuse', async (c) => {
 
   if (access === 'correction') await reconcileAfterCorrection(c.env.DB, updateResult.session);
   await afterDocumentChange(c.env.DB, authResult.session, docType, updateResult.session);
-  return c.json(serializeSession(updateResult.session), 200);
+  return c.json(serializeSession(c, updateResult.session), 200);
 });
 
 // ── POST /api/sessions/:sessionId/submit — final application submission ────
@@ -967,7 +1014,7 @@ sessions.post('/:sessionId/submit', async (c) => {
           error: 'Conflict',
           message: 'This session was updated elsewhere since you last read it.',
           currentRevision: result.current.revision,
-          current: serializeSession(result.current),
+          current: serializeSession(c, result.current),
         },
         409,
       );
@@ -976,3 +1023,289 @@ sessions.post('/:sessionId/submit', async (c) => {
       return c.json({ error: result.message }, 500);
   }
 });
+
+// ── PCS onboarding forms ─────────────────────────────────────────────────────
+//
+// The PCS forms an applicant has: before submission, the live forms assigned
+// to them and active in this environment (forms.ts); after submission,
+// exactly the forms their submission recorded (completedForms.ts) — a form can
+// then be changed only while a correction is open for it. Each form's original
+// source PDF is viewable in-app; questionnaires and checklists save their
+// answers as drafts as the applicant goes; signing records the source version
+// and fingerprint, the server's time, the applicant's own date and — for a
+// questionnaire or checklist — the answers, validated against that version's
+// content. Anything not in the applicant's list, or another applicant's
+// session, is simply not found. No storage key is ever returned.
+
+function sessionFormAssignment(session: OnboardingSessionRow): FormAssignment {
+  const application = normalizeEmploymentApplication(readFormData(session).employmentApplication);
+  return assignOnboardingForms({ positionApplied: application.positionApplied, specialtyPreference: application.specialtyPreference });
+}
+
+/** The forms a session has: assigned and active before submission; as recorded at submission after it. */
+async function sessionForms(c: Context<AppEnv>, session: OnboardingSessionRow): Promise<OnboardingFormDefinition[]> {
+  if (session.status === 'submitted' && session.application_id) {
+    const app = await findApplicationById(c.env.DB, session.application_id);
+    let snapshot: unknown = null;
+    try { snapshot = app?.payload_json ? JSON.parse(app.payload_json) : null; } catch { snapshot = null; }
+    const record = readSubmissionRecord(snapshot);
+    return (record?.requiredArtifacts ?? [])
+      .flatMap((a) => (a.kind === 'pcs_form' ? [getOnboardingForm(a.formId)] : []))
+      .filter((f): f is OnboardingFormDefinition => !!f && !!f.source);
+  }
+  return liveAssignedForms(readFormData(session), pcsFormsActivation(c.env).formIds);
+}
+
+async function sessionForm(c: Context<AppEnv>, session: OnboardingSessionRow, formId: string): Promise<OnboardingFormDefinition | null> {
+  const form = getOnboardingForm(formId);
+  if (!form) return null;
+  return (await sessionForms(c, session)).some((f) => f.id === form.id) ? form : null;
+}
+
+/** Whether a correction is open on this PCS form for the session's clinician. */
+async function formCorrection(db: D1Database, session: OnboardingSessionRow, formId: string): Promise<{ open: boolean; note: string | null }> {
+  const record = session.user_id !== null ? await findClinicianRecordByUserId(db, session.user_id) : null;
+  if (!record) return { open: false, note: null };
+  const review = (await findReviewsForClinician(db, record.id)).find((r) => r.requirement === completedFormDocType(formId));
+  return { open: !!review?.correction_open, note: review?.correction_open ? review.note ?? null : null };
+}
+
+function storedDraft(formData: Record<string, unknown>, formId: string): PcsFormDraft | null {
+  const all = formData.pcsFormDrafts;
+  if (!all || typeof all !== 'object' || !Object.prototype.hasOwnProperty.call(all, formId)) return null;
+  const d = (all as Record<string, unknown>)[formId];
+  return d && typeof d === 'object' ? (d as PcsFormDraft) : null;
+}
+
+sessions.get('/:sessionId/forms', async (c) => {
+  const authResult = await loadOwnedSession(c, c.req.param('sessionId'));
+  if (!authResult.ok) return authResult.response;
+  const session = authResult.session;
+  const assignment = sessionFormAssignment(session);
+  const formData = readFormData(session);
+  const activation = pcsFormsActivation(c.env);
+  const submitted = session.status === 'submitted';
+  const issue = submitted ? null : pcsFormsAssignmentIssue(formData, activation);
+  const forms = await sessionForms(c, session);
+  return c.json({
+    // Off in this environment: nothing is assigned (stored signatures are kept).
+    enabled: activation.enabled,
+    packageSpecialty: assignment.packageSpecialty,
+    pendingSpecialtyDecision: assignment.pendingSpecialtyDecision,
+    assignmentIssue: issue ? { code: issue, message: ASSIGNMENT_ISSUE_MESSAGES[issue] } : null,
+    forms: await Promise.all(forms.map(async (f) => {
+      const signature = submitted ? storedSignatureOf(formData, f.id) : currentPcsFormSignature(f, formData);
+      const correction = submitted ? await formCorrection(c.env.DB, session, f.id) : { open: false, note: null };
+      const draft = storedDraft(formData, f.id);
+      return {
+        id: f.id,
+        title: f.title,
+        category: f.category,
+        type: f.type,
+        requirement: f.requirement,
+        signatureRequired: f.signatureRequired,
+        acknowledgement: f.acknowledgement ?? null,
+        relatedForms: f.relatedForms ?? [],
+        source: f.source ? { version: f.source.version, revision: f.source.revision, pages: f.source.pages } : null,
+        content: f.source ? formContent(f.id, f.source.version) : null,
+        status: submitted ? (signature ? 'signed' : 'not_started') : pcsFormStatus(f, formData),
+        signature: signature ? {
+          typedSignature: signature.typedSignature, signedAt: signature.signedAt, signedDate: signature.signedDate,
+          answers: signature.answers ?? null, explanations: signature.explanations ?? null,
+        } : null,
+        draft: draft && draft.sourceVersion === f.source?.version ? { answers: draft.answers, explanations: draft.explanations ?? {}, savedAt: draft.savedAt } : null,
+        // After submission, only a form with an open correction can be changed.
+        editable: !submitted || correction.open,
+        correction: correction.open ? { note: correction.note } : null,
+      };
+    })),
+  });
+});
+
+/** A signature as stored (after submission the record's own, whatever the current version). */
+function storedSignatureOf(formData: Record<string, unknown>, formId: string): PcsFormSignature | null {
+  const all = formData.pcsForms;
+  if (!all || typeof all !== 'object' || !Object.prototype.hasOwnProperty.call(all, formId)) return null;
+  const s = (all as Record<string, unknown>)[formId];
+  return s && typeof s === 'object' ? (s as PcsFormSignature) : null;
+}
+
+sessions.get('/:sessionId/forms/:formId/source', async (c) => {
+  const authResult = await loadOwnedSession(c, c.req.param('sessionId'));
+  if (!authResult.ok) return authResult.response;
+  const form = await sessionForm(c, authResult.session, c.req.param('formId'));
+  if (!form) return c.json({ error: 'Form not found' }, 404);
+  const source = await loadFormSource(c.env.UPLOADS_BUCKET, form);
+  if (!source.ok) return c.json({ error: 'This form is not available yet. Please try again later.' }, 503);
+  return new Response(source.bytes, {
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': buildInlineContentDisposition(`${form.title}.pdf`),
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+});
+
+// The in-app viewer page for one of the applicant's forms (services/formViewer.ts).
+sessions.get('/:sessionId/forms/:formId/viewer', async (c) => {
+  const authResult = await loadOwnedSession(c, c.req.param('sessionId'));
+  if (!authResult.ok) return authResult.response;
+  const form = await sessionForm(c, authResult.session, c.req.param('formId'));
+  if (!form || !form.source) return c.json({ error: 'Form not found' }, 404);
+  const source = await loadFormSource(c.env.UPLOADS_BUCKET, form);
+  if (!source.ok) return c.json({ error: 'This form is not available yet. Please try again later.' }, 503);
+  const nonce = viewerNonce();
+  return new Response(renderViewerPage({ title: form.title, formId: form.id, sourceVersion: form.source.version, pdfBytes: source.bytes, nonce }), {
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': viewerContentSecurityPolicy(nonce),
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+    },
+  });
+});
+
+/** The PCS Forms step's state from the signatures alone (for the forms active here). */
+function pcsFormsStepState(formData: Record<string, unknown>, activation: PcsFormsActivation): 'completed' | 'in_progress' {
+  return Object.keys(validatePcsForms(formData, activation.formIds, { specialtyPackages: activation.specialtyPackages })).length === 0 ? 'completed' : 'in_progress';
+}
+
+const SIGNABLE_TYPES = new Set(['READ_SIGN', 'QUESTIONNAIRE', 'SKILLS_CHECKLIST']);
+const ANSWERED_TYPES = new Set(['QUESTIONNAIRE', 'SKILLS_CHECKLIST']);
+
+/** Whether this session may change a form now: before submission, yes; after, only with an open correction. */
+async function formChangeAllowed(c: Context<AppEnv>, session: OnboardingSessionRow, form: OnboardingFormDefinition): Promise<Response | null> {
+  if (session.status !== 'submitted') return null;
+  if ((await formCorrection(c.env.DB, session, form.id)).open) return null;
+  return rejectIfSubmitted(c, session);
+}
+
+// Save unsigned questionnaire / checklist answers (save/resume). Only what
+// the form's content recognises is kept; a draft never changes a signature.
+sessions.put('/:sessionId/forms/:formId/draft', async (c) => {
+  const sessionId = c.req.param('sessionId');
+  const payload = c.get('jwtPayload');
+  if (!payload) return c.json({ error: 'Unauthorized' }, 401);
+  const authResult = await loadOwnedSession(c, sessionId);
+  if (!authResult.ok) return authResult.response;
+  const form = await sessionForm(c, authResult.session, c.req.param('formId'));
+  if (!form || !form.source || !ANSWERED_TYPES.has(form.type)) return c.json({ error: 'Form not found' }, 404);
+  const blocked = await formChangeAllowed(c, authResult.session, form);
+  if (blocked) return blocked;
+  let body: unknown;
+  try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+  const parsed = formDraftSchema.safeParse(body);
+  if (!parsed.success) return c.json({ error: 'Validation failed', issues: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })) }, 422);
+  if (parsed.data.sourceVersion !== form.source.version) {
+    return c.json({ error: 'Conflict', reason: 'source_changed', message: 'This form has been updated since you opened it.', currentVersion: form.source.version }, 409);
+  }
+  const content = formContent(form.id, form.source.version);
+  if (!content) return c.json({ error: 'Form not found' }, 404);
+  const clean = sanitizeFormAnswers(content, parsed.data);
+  const storedFormData = readFormData(authResult.session);
+  const drafts = storedFormData.pcsFormDrafts && typeof storedFormData.pcsFormDrafts === 'object' ? (storedFormData.pcsFormDrafts as Record<string, unknown>) : {};
+  const draft: PcsFormDraft = { sourceVersion: form.source.version, answers: clean.answers, ...(clean.explanations ? { explanations: clean.explanations } : {}), savedAt: new Date().toISOString() };
+  const nextFormData = { ...storedFormData, pcsFormDrafts: { ...drafts, [form.id]: draft } };
+  let stepStates: Record<string, string> = {};
+  try { stepStates = JSON.parse(authResult.session.step_states_json || '{}'); } catch { /* {} */ }
+  const updateResult = await updateSessionWithRevision(c.env.DB, {
+    sessionId, expectedRevision: parsed.data.revision, ownerUserId: payload.uid, formDataJson: JSON.stringify(nextFormData),
+    ...(authResult.session.status === 'submitted' ? {} : { stepStatesJson: JSON.stringify({ ...stepStates, pcs_forms: pcsFormsStepState(nextFormData, pcsFormsActivation(c.env)) }) }),
+  });
+  if (!updateResult.ok) {
+    if (updateResult.reason === 'not_found') return c.json({ error: 'Session not found' }, 404);
+    return sessionConflict(c, updateResult.current);
+  }
+  return c.json(serializeSession(c, updateResult.session), 200);
+});
+
+// Sign a form. Recorded against the source version the applicant's viewer
+// showed — which must still be current — with the server's own time, the
+// applicant's own calendar date and, for a questionnaire or checklist, the
+// complete answers. Before submission re-signing replaces the signature.
+// After submission a form can be signed again only while a correction is open
+// on it: that produces the next revision of its signed PDF straight away (the
+// earlier one stays on record) and returns its review to Pending.
+sessions.put('/:sessionId/forms/:formId/signature', async (c) => {
+  const sessionId = c.req.param('sessionId');
+  const payload = c.get('jwtPayload');
+  if (!payload) return c.json({ error: 'Unauthorized' }, 401);
+
+  const authResult = await loadOwnedSession(c, sessionId);
+  if (!authResult.ok) return authResult.response;
+  const session = authResult.session;
+  const form = await sessionForm(c, session, c.req.param('formId'));
+  if (!form || !form.source || !SIGNABLE_TYPES.has(form.type)) return c.json({ error: 'Form not found' }, 404);
+  const blocked = await formChangeAllowed(c, session, form);
+  if (blocked) return blocked;
+
+  let body: unknown;
+  try { body = await c.req.json(); } catch { return c.json({ error: 'Invalid JSON' }, 400); }
+  const parsed = signFormSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Validation failed', issues: parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })) }, 422);
+  }
+  if (parsed.data.sourceVersion !== form.source.version) {
+    return c.json({ error: 'Conflict', reason: 'source_changed', message: 'This form has been updated since you opened it. Please review it again before signing.', currentVersion: form.source.version }, 409);
+  }
+  const content = formContent(form.id, form.source.version);
+  const answers = content ? sanitizeFormAnswers(content, parsed.data) : null;
+  if (content) {
+    const fieldErrors = validateFormAnswers(content, parsed.data);
+    if (Object.keys(fieldErrors).length > 0) return c.json({ error: 'Some answers are missing.', fieldErrors }, 422);
+  }
+  // Only a source the applicant could actually have viewed can be signed.
+  const source = await loadFormSource(c.env.UPLOADS_BUCKET, form);
+  if (!source.ok) return c.json({ error: 'This form is not available yet. Please try again later.' }, 503);
+
+  const now = new Date();
+  const signature: PcsFormSignature = {
+    sourceVersion: form.source.version,
+    sourceSha256: form.source.sha256,
+    acknowledged: true,
+    typedSignature: parsed.data.typedSignature,
+    signedAt: now.toISOString(),
+    signedDate: applicantTodayIso(now, c.req.header(CLIENT_TIME_ZONE_HEADER)),
+    ...(answers ? { answers: answers.answers, ...(answers.explanations ? { explanations: answers.explanations } : {}) } : {}),
+  };
+  const storedFormData = readFormData(session);
+  const existing = storedFormData.pcsForms && typeof storedFormData.pcsForms === 'object' ? (storedFormData.pcsForms as Record<string, unknown>) : {};
+  const drafts = storedFormData.pcsFormDrafts && typeof storedFormData.pcsFormDrafts === 'object' ? { ...(storedFormData.pcsFormDrafts as Record<string, unknown>) } : {};
+  delete drafts[form.id];
+  const nextFormData = { ...storedFormData, pcsForms: { ...existing, [form.id]: signature }, pcsFormDrafts: drafts };
+  const submitted = session.status === 'submitted';
+  let stepStates: Record<string, string> = {};
+  try { stepStates = JSON.parse(session.step_states_json || '{}'); } catch { /* {} */ }
+
+  const updateResult = await updateSessionWithRevision(c.env.DB, {
+    sessionId, expectedRevision: parsed.data.revision, ownerUserId: payload.uid, formDataJson: JSON.stringify(nextFormData),
+    ...(submitted ? {} : { stepStatesJson: JSON.stringify({ ...stepStates, pcs_forms: pcsFormsStepState(nextFormData, pcsFormsActivation(c.env)) }) }),
+  });
+  if (!updateResult.ok) {
+    if (updateResult.reason === 'not_found') return c.json({ error: 'Session not found' }, 404);
+    return sessionConflict(c, updateResult.current);
+  }
+
+  if (submitted && session.application_id) {
+    // A correction: the next revision of the signed PDF, now; the earlier one stays on record.
+    const corrected = await storeCorrectedForm(c, session.application_id, form, nextFormData);
+    if (!corrected.ok) return c.json({ error: corrected.problem }, 502);
+    const record = session.user_id !== null ? await findClinicianRecordByUserId(c.env.DB, session.user_id) : null;
+    if (record) await recordApplicantDocumentChange(c.env.DB, { clinicianId: record.id, docType: completedFormDocType(form.id), applicationId: session.application_id, sessionId });
+  }
+  return c.json(serializeSession(c, updateResult.session), 200);
+});
+
+async function storeCorrectedForm(
+  c: Context<AppEnv>, applicationId: string, form: OnboardingFormDefinition, formData: Record<string, unknown>,
+): Promise<{ ok: true } | { ok: false; problem: string }> {
+  if (!form.source) return { ok: false, problem: 'This form has no source.' };
+  const entry = { formId: form.id, sourceVersion: form.source.version, sourceSha256: form.source.sha256 };
+  const rendered = await renderFormVersion(c.env.UPLOADS_BUCKET, formData, entry, null);
+  if (!rendered.ok) return { ok: false, problem: rendered.problem };
+  const revision = await nextCompletedFormRevision(c.env.DB, applicationId, form);
+  const stored = await persistCompletedForm(c.env, { applicationId, form, sourceVersion: entry.sourceVersion, revision, pdfBytes: rendered.pdfBytes, now: new Date().toISOString() });
+  return stored.ok ? { ok: true } : { ok: false, problem: 'Your corrected form could not be stored. Please try again.' };
+}

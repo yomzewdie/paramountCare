@@ -73,3 +73,17 @@ jest.mock('expo-constants', () => ({
     },
   },
 }));
+
+// react-native-webview (the in-app PCS form viewer, FormPdfViewer) — a real
+// native module, stubbed globally like react-native-signature-canvas above.
+// The stub renders a View carrying the WebView's props, so tests can read the
+// requested URL/headers and call onMessage to simulate the viewer page.
+jest.mock('react-native-webview', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  const MockWebView = React.forwardRef(function MockWebView(props, ref) {
+    React.useImperativeHandle(ref, () => ({ reload: jest.fn(), goBack: jest.fn(), stopLoading: jest.fn() }));
+    return React.createElement(View, { testID: props.testID ?? 'webview', webviewProps: props });
+  });
+  return { __esModule: true, default: MockWebView, WebView: MockWebView };
+});

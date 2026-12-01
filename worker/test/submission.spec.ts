@@ -241,11 +241,16 @@ describe('POST /api/sessions/:sessionId/submit — document promotion', () => {
     // uploads, plus the generated I-9 and W-4 PDFs (8th and 9th; both have
     // session_id/doc_type null since they're server-generated, not promoted
     // applicant uploads — see the dedicated I-9/W-4 PDF generation tests
-    // in i9Finalization.spec.ts / w4Finalization.spec.ts for those).
+    // in i9Finalization.spec.ts / w4Finalization.spec.ts for those), plus
+    // the signed Fingernail Policy (10th; a generated PCS form, recorded as
+    // form:fingernail_policy with no session — see pcsForms.spec.ts).
     const docCount = await countApplicationDocuments(body.applicationId);
-    expect(docCount).toBe(9);
+    expect(docCount).toBe(10);
+    const completedForms = await env.DB.prepare(`SELECT doc_type, session_id FROM application_documents WHERE application_id = ? AND doc_type LIKE 'form:%'`)
+      .bind(body.applicationId).all<{ doc_type: string; session_id: string | null }>();
+    expect(completedForms.results).toEqual([{ doc_type: 'form:synthetic_read_sign', session_id: null }]);
 
-    const rows = await env.DB.prepare('SELECT object_key, doc_type, session_id FROM application_documents WHERE application_id = ? AND doc_type IS NOT NULL')
+    const rows = await env.DB.prepare(`SELECT object_key, doc_type, session_id FROM application_documents WHERE application_id = ? AND doc_type IS NOT NULL AND doc_type NOT LIKE 'form:%'`)
       .bind(body.applicationId).all<{ object_key: string; doc_type: string; session_id: string }>();
     for (const row of rows.results) {
       expect(row.session_id).toBe(session.sessionId);
@@ -267,7 +272,7 @@ describe('POST /api/sessions/:sessionId/submit — document promotion', () => {
 
     const res = await submit(owner.accessToken, session.sessionId, session.revision);
     const body = await res.json() as { applicationId: string };
-    const rows = await env.DB.prepare('SELECT object_key FROM application_documents WHERE application_id = ? AND doc_type IS NOT NULL')
+    const rows = await env.DB.prepare(`SELECT object_key FROM application_documents WHERE application_id = ? AND doc_type IS NOT NULL AND doc_type NOT LIKE 'form:%'`)
       .bind(body.applicationId).all<{ object_key: string }>();
     // Every promoted object key belongs to a doc_type this packet actually
     // required, uploaded by the owner — the stranger's file never appears.

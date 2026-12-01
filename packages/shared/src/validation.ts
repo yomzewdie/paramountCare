@@ -17,6 +17,7 @@ import type {
 } from './onboarding';
 import { defaultEmploymentReference } from './onboarding';
 import { i9SlotFilled, type I9ReuseHolder } from './documentAttachments';
+import { validatePcsForms } from './forms';
 import {
   EMPLOYMENT_TYPE_OPTIONS,
   LICENSE_TYPE_OPTIONS,
@@ -669,6 +670,10 @@ export function validateStep(
       case 'document_upload':
         if (step.subtype === 'resume') return validateResume(data.resumeDocument);
         return validateDocuments(data.uploadedDocuments, step, data);
+
+      case 'pcs_forms':
+        // The forms active for this application (stepsInForce); none on a static packet.
+        return validatePcsForms(data, step.config?.pcsFormIds ?? [], { specialtyPackages: step.config?.pcsSpecialtyPackages === true });
 
       case 'exam':
       case 'review':

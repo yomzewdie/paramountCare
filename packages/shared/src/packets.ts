@@ -16,6 +16,7 @@ export type StepType =
   | 'acknowledgement'      // checkbox + typed e-signature policy forms
   | 'exam'
   | 'document_upload'
+  | 'pcs_forms'            // the applicant's assigned, live PCS source forms (forms.ts), each viewed and signed
   | 'review';
 
 // The lifecycle a single step moves through within a session.
@@ -32,6 +33,13 @@ export type StepStates = Record<string, StepStatus>;
 // ── Step config ───────────────────────────────────────────────────────────────
 
 export interface PacketStepConfig {
+  // pcs_forms — set only on the packet as it applies to a session
+  // (stepsInForce): the PCS forms active in this environment. Never set in
+  // the static packets below.
+  pcsFormIds?: string[];
+  /** pcs_forms — whether specialty packages are switched on (set by stepsInForce). */
+  pcsSpecialtyPackages?: boolean;
+
   // employment_reference
   referenceNumber?: number;         // 1, 2, 3 — disambiguates multiple reference steps
 
@@ -230,6 +238,21 @@ const IDENTITY_DOCUMENTS_STEP: PacketStep = {
   config:   { requiredUploads: ['drivers_license', 'social_security_card'] },
 };
 
+// PCS Forms: one step for every PCS source form assigned to the applicant
+// and brought online (forms.ts — general forms now; Job Descriptions and
+// Skills Checklists later), each viewed as the original PDF and signed, so
+// new forms never become a long list of top-level steps. Complete when every
+// required live form is signed on its current source version. Added as a new
+// step id, like Identity Documents: an application submitted before it
+// existed is never held to it (stepsInForce); one in progress must complete it.
+const PCS_FORMS_STEP: PacketStep = {
+  id:       'pcs_forms',
+  type:     'pcs_forms',
+  label:    'PCS Forms',
+  required: true,
+  addedLater: true,
+};
+
 // Full GENERAL_RN packet per OnboardingFlow.pdf, resume-first.
 // Used only by general_rn and lvn; specialty packets build from VARIANT_BASE_STEPS.
 const GENERAL_RN_STEPS: PacketStep[] = [
@@ -326,6 +349,7 @@ const GENERAL_RN_STEPS: PacketStep[] = [
         'I commit to actively upholding these rights in all patient interactions and to immediately report any observed violations to the appropriate supervisor or compliance officer.',
     },
   },
+  PCS_FORMS_STEP,
 
   // Phase 4 — Declinations
   {
@@ -483,6 +507,7 @@ const VARIANT_BASE_STEPS: PacketStep[] = [
   { id: 'background_auth',     type: 'acknowledgement',      label: 'Background Investigation & Drug/Alcohol Testing Authorization', required: true,
     config: { acknowledgementId: 'background_auth', requiresSignature: true,
       text: 'I hereby authorize Paramount Care Staffing, LLC and/or its designated agents and representatives to conduct a comprehensive review of my background through a consumer reporting agency. I understand this may include criminal history, employment verification, professional license verification, sex offender registry check, and reference checks.\n\nI also authorize Paramount Care Staffing, LLC to conduct pre-employment and random drug and alcohol testing as a condition of employment and continued employment. I consent to the release of test results to Paramount Care Staffing, LLC and to any client facilities to which I may be assigned.' } },
+  PCS_FORMS_STEP,
   { id: 'w4',                  type: 'government_form',  subtype: 'w4',   label: 'Tax Forms / W-4',              required: true, config: { requiresSignature: true } },
   { id: 'i9',                  type: 'government_form',  subtype: 'i9',   label: 'Form I-9 (Section 1)',         required: true, config: { requiresSignature: true } },
   { id: 'direct_deposit',      type: 'internal_form',    subtype: 'direct_deposit', label: 'Direct Deposit Authorization', required: true, config: { requiresSignature: true } },

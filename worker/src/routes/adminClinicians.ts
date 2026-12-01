@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { pcsFormsActivation } from '../services/pcsFormsActivation';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../env';
@@ -57,20 +58,20 @@ async function load(c: Context<AppEnv>): Promise<Loaded> {
   if (!payload) return { ok: false, response: c.json({ error: 'Unauthorized' }, 401) };
   const id = c.req.param('id') ?? '';
   if (!/^\d+$/.test(id)) return { ok: false, response: c.json({ error: 'Clinician not found' }, 404) };
-  let ctx = await loadClinicianContext(c.env.DB, Number(id));
+  let ctx = await loadClinicianContext(c.env.DB, Number(id), pcsFormsActivation(c.env));
   if (!ctx) return { ok: false, response: c.json({ error: 'Clinician not found' }, 404) };
   // An admin always sees, and decides on, a corrected application whose
   // documents are in step with the applicant's session (services/corrections.ts).
   if (ctx.session && ctx.application && ctx.reviews.some((r) => r.correction_open)) {
     await reconcileCorrectionDocuments(c.env.DB, ctx.session, ctx.record.id);
-    ctx = (await loadClinicianContext(c.env.DB, Number(id)))!;
+    ctx = (await loadClinicianContext(c.env.DB, Number(id), pcsFormsActivation(c.env)))!;
   }
   return { ok: true, ctx, adminId: payload.uid };
 }
 
 async function respond(c: Context<AppEnv>, recordId: number, result: WorkflowResult, extra: Record<string, unknown> = {}) {
   if (!result.ok) return c.json({ error: result.error, ...(result.incomplete ? { incomplete: result.incomplete } : {}) }, result.status);
-  const ctx = (await loadClinicianContext(c.env.DB, recordId))!;
+  const ctx = (await loadClinicianContext(c.env.DB, recordId, pcsFormsActivation(c.env)))!;
   return c.json({ ...(await workflowDetail(c.env.DB, ctx, await adminRole(c))), ...extra });
 }
 
@@ -81,7 +82,7 @@ clinicianAdmin.post('/', async (c) => {
   if (!parsed.success) return validationError(c, parsed.error);
   const created = await createCandidate(c.env.DB, c.get('jwtPayload')!.uid, parsed.data);
   if (!created.ok) return c.json({ error: created.error, clinicianId: created.clinicianId }, 409);
-  const ctx = (await loadClinicianContext(c.env.DB, created.record.id))!;
+  const ctx = (await loadClinicianContext(c.env.DB, created.record.id, pcsFormsActivation(c.env)))!;
   return c.json(await workflowDetail(c.env.DB, ctx, await adminRole(c)), 201);
 });
 

@@ -28,6 +28,16 @@ export type AppEnv = {
     // Non-secret var, set in wrangler.jsonc (currently always "development" —
     // see ADR-013, no production environment exists yet).
     ENVIRONMENT: string;
+    // Non-secret vars (wrangler.jsonc) — PCS Forms activation for this
+    // environment (shared forms.ts parsePcsFormsActivation). Off unless
+    // PCS_FORMS_ENABLED is exactly "true"; PCS_FORMS_ACTIVE_FORMS, when set,
+    // is a comma-separated allowlist of live form ids.
+    PCS_FORMS_ENABLED?: string;
+    PCS_FORMS_ACTIVE_FORMS?: string;
+    // Position/specialty packages (Job Descriptions, Skills Checklists): off
+    // unless exactly "true" — kept off until PCS confirms the
+    // multiple-specialty assignment rule.
+    PCS_FORMS_SPECIALTY_ENABLED?: string;
   };
   Variables: {
     // Set by requireAuth before any route or further middleware in the chain

@@ -5,10 +5,13 @@ import {
   isStepValid,
   resolveNextRequiredStep,
   stepsInForce,
+  PCS_FORMS_DISABLED,
   type OnboardingFormData,
   type OnboardingPacket,
+  type PcsFormsActivation,
   type StepStates,
 } from '@pcs/shared';
+import type { SessionFeatures } from './sessionApi';
 
 // Derives dashboard-presentation data from the shared packet definition +
 // the session's authoritative step_states — deliberately NOT a second copy
@@ -87,10 +90,16 @@ export function deriveProgress(
   /** The session's status: a submitted application is held only to the steps
    * it was submitted under (shared stepsInForce). */
   status?: string,
+  /** Server-controlled features (the session's `features`): PCS Forms is a
+   * step only where the Worker has it switched on — absent means off. */
+  features?: SessionFeatures,
 ): OnboardingProgress | null {
   const current = getPacket(packetId);
   if (!current) return null;
-  const packet = stepsInForce(current, { status, stepStates: stepStatesRaw });
+  const pcsForms: PcsFormsActivation = features?.pcsForms?.enabled
+    ? { enabled: true, formIds: features.pcsForms.formIds ?? [], specialtyPackages: features.pcsForms.specialtyPackages === true }
+    : PCS_FORMS_DISABLED;
+  const packet = stepsInForce(current, { status, stepStates: stepStatesRaw }, pcsForms);
 
   // The Worker only ever writes values validated against the same
   // StepStatus enum this type describes (see worker/src/schemas/sessions.ts

@@ -9,6 +9,7 @@ import type { InvitesPage } from './invitations';
 import { DOC_TYPE_LABELS } from './document-labels';
 import { clinicianSearchParams, type ClinicianPage, type ClinicianQueryParams, type OnboardingSummary } from './clinicians';
 import type { ClinicianWorkflow } from './clinician-workflow';
+import { formContent, type FormContent } from '@pcs/shared';
 
 function getApiBase(): string {
   return getWorkerBaseUrl();
@@ -46,6 +47,36 @@ export interface DocumentRecord {
   supersededAt?: string | null;
   /** The signed I-9 or W-4 generated at submission; null for everything else. */
   generatedForm?: 'i9' | 'w4' | null;
+  /** A completed PCS form (the official source PDF, signed); null for everything else. */
+  completedForm?: CompletedFormRecord | null;
+  /** A PCS Representative's signoff copy of a completed form (a separate document); null otherwise. */
+  reviewedForm?: ReviewedFormRecord | null;
+}
+
+export interface ReviewedFormRecord { formId: string; title: string; sourceVersion: number; revision: number }
+
+/** The structured answers behind a signed questionnaire / skills checklist, with the content of the version signed. */
+export interface FormResponse {
+  formId: string;
+  title: string;
+  type: string;
+  sourceVersion: number;
+  signedAt: string | null;
+  signedDate: string | null;
+  content: FormContent;
+  answers: Record<string, string | string[]>;
+  explanations: Record<string, string>;
+}
+
+export interface CompletedFormRecord {
+  formId: string;
+  title: string;
+  /** general | job_description | skills_checklist (absent from an older Worker). */
+  category?: string | null;
+  sourceVersion: number;
+  revision: number;
+  /** PCS's own "Revised" date on the source, when it has one. */
+  sourceRevision: string | null;
 }
 
 export interface AuditLogRecord {
@@ -67,7 +98,29 @@ export interface ApplicationDetail {
   clinicianRecordId?: number | null;
   payload: Record<string, unknown> | null;
   documents: DocumentRecord[];
+  /** Signed PDFs the application should carry but doesn't (a storage failure
+   * after submission) — repairable from the Admin Portal. Absent from a
+   * Worker that predates the check (treated as none). */
+  missingArtifacts?: MissingArtifact[];
+  /** Not required (submitted before signed artifacts were recorded) but
+   * generatable from the original signed data — offered, never blocking. */
+  recoverableArtifacts?: MissingArtifact[];
+  /** Signed questionnaire / checklist answers, for review by section. */
+  formResponses?: FormResponse[];
   auditLogs: AuditLogRecord[];
+}
+
+export interface MissingArtifact { key: string; label: string; problem?: string }
+
+/** Missing-artifact entries from the Worker, kept only if well formed. */
+export function readMissingArtifacts(value: unknown): MissingArtifact[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((v) => {
+    if (!v || typeof v !== 'object') return [];
+    const a = v as Record<string, unknown>;
+    if (typeof a.key !== 'string' || typeof a.label !== 'string') return [];
+    return [{ key: a.key, label: a.label, ...(typeof a.problem === 'string' ? { problem: a.problem } : {}) }];
+  });
 }
 
 // ── Fetch helpers ─────────────────────────────────────────────────────────────
@@ -108,6 +161,49 @@ interface WorkerDocumentRecord {
   uploadedAt: string;
   supersededAt?: string | null;
   generatedForm?: 'i9' | 'w4' | null;
+  completedForm?: unknown;
+  reviewedForm?: unknown;
+}
+
+/** A completed-form reference from the Worker, kept only if well formed. */
+function readCompletedForm(value: unknown): CompletedFormRecord | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.formId !== 'string' || typeof v.title !== 'string' || typeof v.sourceVersion !== 'number' || typeof v.revision !== 'number') return null;
+  return {
+    formId: v.formId, title: v.title, category: typeof v.category === 'string' ? v.category : null,
+    sourceVersion: v.sourceVersion, revision: v.revision, sourceRevision: typeof v.sourceRevision === 'string' ? v.sourceRevision : null,
+  };
+}
+
+function readReviewedForm(value: unknown): ReviewedFormRecord | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.formId !== 'string' || typeof v.title !== 'string' || typeof v.sourceVersion !== 'number' || typeof v.revision !== 'number') return null;
+  return { formId: v.formId, title: v.title, sourceVersion: v.sourceVersion, revision: v.revision };
+}
+
+const isStringRecord = (v: unknown): v is Record<string, string> =>
+  !!v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string');
+const isAnswerRecord = (v: unknown): v is Record<string, string | string[]> =>
+  !!v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string' || (Array.isArray(x) && x.every((y) => typeof y === 'string')));
+
+/** Form responses from the Worker, kept only if well formed; the content shown is the registry's own for that version. */
+export function readFormResponses(value: unknown): FormResponse[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((v) => {
+    if (!v || typeof v !== 'object') return [];
+    const r = v as Record<string, unknown>;
+    if (typeof r.formId !== 'string' || typeof r.title !== 'string' || typeof r.type !== 'string' || typeof r.sourceVersion !== 'number') return [];
+    // Never trust content off the wire: the shared definition for the version signed.
+    const content = formContent(r.formId, r.sourceVersion);
+    if (!content || !isAnswerRecord(r.answers)) return [];
+    return [{
+      formId: r.formId, title: r.title, type: r.type, sourceVersion: r.sourceVersion,
+      signedAt: typeof r.signedAt === 'string' ? r.signedAt : null, signedDate: typeof r.signedDate === 'string' ? r.signedDate : null,
+      content, answers: r.answers, explanations: isStringRecord(r.explanations) ? r.explanations : {},
+    }];
+  });
 }
 
 export { DOC_TYPE_LABELS } from './document-labels';
@@ -150,14 +246,18 @@ export function labelDocuments(docs: WorkerDocumentRecord[]): DocumentRecord[] {
   return docs.map((d) => ({
     id: d.id,
     docType: d.docType ?? null,
-    label: (d.docType ? DOC_TYPE_LABELS[d.docType] : undefined) ?? labelForPayloadRef(d.payloadRef) ?? null,
+    label: readCompletedForm(d.completedForm)?.title ?? reviewedLabel(readReviewedForm(d.reviewedForm)) ?? (d.docType ? DOC_TYPE_LABELS[d.docType] : undefined) ?? labelForPayloadRef(d.payloadRef) ?? null,
     fileName: d.fileName,
     fileSize: d.fileSize,
     uploadedAt: d.uploadedAt,
     supersededAt: d.supersededAt ?? null,
     generatedForm: d.generatedForm === 'i9' || d.generatedForm === 'w4' ? d.generatedForm : null,
+    completedForm: readCompletedForm(d.completedForm),
+    reviewedForm: readReviewedForm(d.reviewedForm),
   }));
 }
+
+const reviewedLabel = (r: ReviewedFormRecord | null) => (r ? `${r.title} (PCS Representative signoff)` : undefined);
 
 export async function fetchApplicationDetail(
   applicationId: string,
@@ -165,8 +265,11 @@ export async function fetchApplicationDetail(
   const res = await adminFetch(`/api/admin/application/${encodeURIComponent(applicationId)}`);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Failed to fetch application: ${res.status}`);
-  const raw = (await res.json()) as Omit<ApplicationDetail, 'documents'> & { documents: WorkerDocumentRecord[] };
-  return { ...raw, documents: labelDocuments(raw.documents ?? []) };
+  const raw = (await res.json()) as Omit<ApplicationDetail, 'documents' | 'missingArtifacts' | 'recoverableArtifacts' | 'formResponses'> & { documents: WorkerDocumentRecord[]; missingArtifacts?: unknown; recoverableArtifacts?: unknown; formResponses?: unknown };
+  return {
+    ...raw, documents: labelDocuments(raw.documents ?? []), missingArtifacts: readMissingArtifacts(raw.missingArtifacts), recoverableArtifacts: readMissingArtifacts(raw.recoverableArtifacts),
+    formResponses: readFormResponses(raw.formResponses),
+  };
 }
 
 export async function fetchInvites(params: { page?: number; pageSize?: number } = {}): Promise<InvitesPage> {

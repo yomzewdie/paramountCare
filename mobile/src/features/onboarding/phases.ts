@@ -70,6 +70,7 @@ const STEP_ID_TO_PHASE: Record<string, OnboardingPhaseId> = {
   background_auth: 'authorizations',
   health_info_auth: 'authorizations', // general_rn/lvn only
   patient_bill_of_rights: 'authorizations', // general_rn/lvn only
+  pcs_forms: 'authorizations', // PCS Forms: every assigned PCS form, read and signed
 
   hep_b_declination: 'pay_health_documents', // general_rn/lvn only
   tdap_declination: 'pay_health_documents', // general_rn/lvn only

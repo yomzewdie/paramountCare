@@ -3,6 +3,7 @@ import {
   documentAttachmentsFor,
   requiredDocumentGroupsForStep,
   getPacket,
+  stepsInForce,
   isStepValid,
   defaultFormData,
   finalizeEmploymentApplication,
@@ -16,12 +17,19 @@ import {
 import { generateApplicationId } from '../utils/applicationId';
 import { generateI9Pdf, type I9PdfInput } from '../services/i9pdf';
 import { generateW4Pdf, type W4PdfInput } from '../services/w4pdf';
-import { findSessionById, type OnboardingSessionRow } from '../db/queries/onboardingSessions';
+import { findSessionById, findSessionByApplicationId, type OnboardingSessionRow } from '../db/queries/onboardingSessions';
 import { findLiveUploadsForSession, type UploadedDocumentRow } from '../db/queries/uploadedDocuments';
 import { isDocumentActiveForSubmission, activeVaccineProofDocuments, activeDocumentAttachments } from './vaccineProof';
 import { findApplicationById } from '../db/queries/applications';
 import { insertDocumentIfNotExistsStmt, findDocumentsByApplicationId } from '../db/queries/documents';
 import { insertAuditLogStmt } from '../db/queries/auditLogs';
+import {
+  SUBMISSION_RECORD_KEY, ensureRecordedFormsGenerated, persistSignedForms, readSubmissionRecord, renderSignedForms,
+  type RenderedForm, type RequiredFormArtifact, type SubmissionRecord,
+} from './completedForms';
+import { hasSignedI9, hasSignedW4 } from './applicationArtifacts';
+import { putOnce } from './writeOnce';
+import { pcsFormsActivation } from './pcsFormsActivation';
 import {
   insertApplicationIfEligibleStmt,
   promoteDocumentIfEligibleStmt,
@@ -35,6 +43,8 @@ export interface SubmissionEnv {
   UPLOADS_BUCKET: R2Bucket;
   RESEND_API_KEY?: string;
   ADMIN_NOTIFICATION_EMAIL?: string;
+  PCS_FORMS_ENABLED?: string;
+  PCS_FORMS_ACTIVE_FORMS?: string;
 }
 
 export interface IncompleteStepInfo {
@@ -191,13 +201,15 @@ async function persistI9Pdf(
     const existingDocs = await findDocumentsByApplicationId(env.DB, p.applicationId);
     if (existingDocs.some((d) => d.object_key === i9ObjectKey)) return { ok: true, changed: false };
 
-    await env.UPLOADS_BUCKET.put(i9ObjectKey, p.pdfBytes, { httpMetadata: { contentType: 'application/pdf' } });
+    // Write-once: if another request already stored it, theirs is kept.
+    const stored = await putOnce(env.UPLOADS_BUCKET, i9ObjectKey, p.pdfBytes, 'application/pdf');
+    if (!stored) throw new Error('I-9 PDF storage failed');
 
     const insertResult = await insertDocumentIfNotExistsStmt(env.DB, {
       applicationId: p.applicationId,
       objectKey: i9ObjectKey,
       fileName: `I9-Section1-${p.applicationId}.pdf`,
-      fileSize: p.pdfBytes.byteLength,
+      fileSize: stored.size,
       uploadedAt: p.now,
     }).run();
 
@@ -376,13 +388,15 @@ async function persistW4Pdf(
     const existingDocs = await findDocumentsByApplicationId(env.DB, p.applicationId);
     if (existingDocs.some((d) => d.object_key === w4ObjectKey)) return { ok: true, changed: false };
 
-    await env.UPLOADS_BUCKET.put(w4ObjectKey, p.pdfBytes, { httpMetadata: { contentType: 'application/pdf' } });
+    // Write-once: if another request already stored it, theirs is kept.
+    const stored = await putOnce(env.UPLOADS_BUCKET, w4ObjectKey, p.pdfBytes, 'application/pdf');
+    if (!stored) throw new Error('W-4 PDF storage failed');
 
     const insertResult = await insertDocumentIfNotExistsStmt(env.DB, {
       applicationId: p.applicationId,
       objectKey: w4ObjectKey,
       fileName: `W4-${p.applicationId}.pdf`,
-      fileSize: p.pdfBytes.byteLength,
+      fileSize: stored.size,
       uploadedAt: p.now,
     }).run();
 
@@ -457,15 +471,44 @@ async function ensureW4PdfGenerated(env: SubmissionEnv, ctx: W4GenerationContext
  * actually did the repairing (submitSession uses this to decide whether
  * this is the first moment the application is genuinely complete, and
  * therefore when confirmation emails should go out). */
+export interface ArtifactOutcome { key: string; status: 'present' | 'generated' | 'failed'; problem?: string }
+
+/**
+ * Brings an application's signed PDFs into storage — what its submission
+ * record (frozen in the application snapshot at submission) requires, on the
+ * exact versions recorded, whatever the PCS Forms switch, active forms or
+ * registry say now. An application submitted before the record existed is
+ * held to nothing new: its I-9 / W-4 are generated only where the original
+ * signed data is complete (as every retry always has), and no PCS form is.
+ * Idempotent and write-once throughout.
+ */
 async function ensureAllPdfsGenerated(
   env: SubmissionEnv,
   ctx: { applicationId: string; effectiveFormData: OnboardingFormData; now: string },
-): Promise<{ ok: boolean; changed: boolean }> {
-  const i9Result = await ensureI9PdfGenerated(env, ctx);
-  if (!i9Result.ok) return { ok: false, changed: false };
-  const w4Result = await ensureW4PdfGenerated(env, ctx);
-  if (!w4Result.ok) return { ok: false, changed: false };
-  return { ok: true, changed: i9Result.changed || w4Result.changed };
+): Promise<{ ok: boolean; changed: boolean; outcomes: ArtifactOutcome[] }> {
+  const application = await findApplicationById(env.DB, ctx.applicationId);
+  let snapshot: Record<string, unknown> = {};
+  try { snapshot = application?.payload_json ? JSON.parse(application.payload_json) : {}; } catch { snapshot = {}; }
+  const record = readSubmissionRecord(snapshot);
+  const requires = (kind: 'i9' | 'w4') => (record ? record.requiredArtifacts.some((a) => a.kind === kind) : kind === 'i9' ? hasSignedI9(ctx.effectiveFormData) : hasSignedW4(ctx.effectiveFormData));
+
+  const outcomes: ArtifactOutcome[] = [];
+  let changed = false;
+  for (const [kind, ensure] of [['i9', ensureI9PdfGenerated], ['w4', ensureW4PdfGenerated]] as const) {
+    if (!requires(kind)) continue;
+    const result = await ensure(env, ctx);
+    changed = changed || result.changed;
+    outcomes.push(result.ok ? { key: kind, status: result.changed ? 'generated' : 'present' } : { key: kind, status: 'failed', problem: 'It could not be generated or stored. Try again shortly.' });
+  }
+  const forms = await ensureRecordedFormsGenerated(env, {
+    applicationId: ctx.applicationId,
+    snapshot,
+    required: record ? record.requiredArtifacts.filter((a): a is RequiredFormArtifact => a.kind === 'pcs_form') : [],
+    now: ctx.now,
+  });
+  changed = changed || forms.changed;
+  for (const o of forms.outcomes) outcomes.push({ key: `pcs_form:${o.formId}`, status: o.status, ...(o.problem ? { problem: o.problem } : {}) });
+  return { ok: outcomes.every((o) => o.status !== 'failed'), changed, outcomes };
 }
 
 /** Best-effort, non-fatal, exactly-once-per-application email dispatch —
@@ -674,7 +717,10 @@ export async function submitSession(
     })
   ).filter((doc) => isDocumentActiveForSubmission(doc.doc_type, effectiveFormData.acknowledgements));
 
-  const requiredSteps = packet.steps.filter((s) => s.required && s.type !== 'review');
+  // The packet as it applies to this session in this environment: PCS Forms
+  // is required only where it is switched on, and then for its active forms.
+  const pcsForms = pcsFormsActivation(env);
+  const requiredSteps = stepsInForce(packet, { status: session.status, stepStates }, pcsForms).steps.filter((s) => s.required && s.type !== 'review');
   const incompleteSteps: IncompleteStepInfo[] = requiredSteps
     .filter((s) => stepStates[s.id] !== 'completed' || !isStepValid(s.id, effectiveFormData, s) || !hasRequiredLedgerUpload(s, effectiveFormData, liveUploads))
     .map((s) => ({ id: s.id, label: s.label }));
@@ -724,6 +770,28 @@ export async function submitSession(
     };
   }
 
+  // Same preflight for every signed PCS form (completedForms.ts): a missing or
+  // altered source, or a form with no layout, fails here — before anything
+  // is committed — and the session stays editable.
+  let renderedForms: RenderedForm[];
+  try {
+    renderedForms = await renderSignedForms(env, effectiveFormData, pcsForms.formIds);
+  } catch (e) {
+    console.error('[submission] PCS form preflight rendering failed — nothing was committed, session remains active:', e);
+    return {
+      kind: 'error',
+      message: 'We could not prepare your signed PCS forms right now. Nothing was submitted — please try again shortly, or contact your onboarding coordinator.',
+    };
+  }
+
+  const submissionRecord: SubmissionRecord = {
+    requiredArtifacts: [
+      { kind: 'i9' },
+      { kind: 'w4' },
+      ...renderedForms.map((r): RequiredFormArtifact => ({ kind: 'pcs_form', formId: r.form.id, sourceVersion: r.sourceVersion, sourceSha256: r.sourceSha256 })),
+    ],
+  };
+
   const stmts: D1PreparedStatement[] = [
     insertApplicationIfEligibleStmt(env.DB, {
       ...guard,
@@ -732,7 +800,12 @@ export async function submitSession(
       lastName: session.last_name ?? effectiveFormData.personalInfo.lastName,
       email: session.email ?? effectiveFormData.personalInfo.email,
       phone: session.phone ?? effectiveFormData.personalInfo.phone,
-      payloadJson: JSON.stringify(redactSensitiveFormData(withLedgerDocuments(effectiveFormData, liveUploads))),
+      // The immutable snapshot, with the signed artifacts this submission
+      // requires frozen into it (completedForms.ts SubmissionRecord).
+      payloadJson: JSON.stringify({
+        ...redactSensitiveFormData(withLedgerDocuments(effectiveFormData, liveUploads)),
+        [SUBMISSION_RECORD_KEY]: submissionRecord,
+      }),
       submittedAt: now,
     }),
     ...liveUploads.map((doc) =>
@@ -818,9 +891,38 @@ export async function submitSession(
     return { kind: 'error', message: 'Your application was received but could not be fully finalized. Please try submitting again.' };
   }
 
+  const formsPersistResult = await persistSignedForms(env, { applicationId, rendered: renderedForms, now });
+  if (!formsPersistResult.ok) {
+    return { kind: 'error', message: 'Your application was received but could not be fully finalized. Please try submitting again.' };
+  }
+
   await sendConfirmationEmails(env, { session, applicationId, effectiveFormData, submittedAt: now });
 
   return { kind: 'submitted', applicationId, submittedAt: now };
+}
+
+// ── Recovery that doesn't depend on the applicant ────────────────────────────
+//
+// If storing a signed PDF fails after the submission won, the application is
+// submitted but incomplete until something repairs it. An applicant's retry
+// does (above); this lets staff do the same from the Admin Portal — exactly
+// the same idempotent, write-once repair, and the same confirmation emails
+// the first time the application becomes complete.
+
+export type RepairResult =
+  | { kind: 'repaired' | 'unchanged' | 'failed'; outcomes: ArtifactOutcome[] }
+  | { kind: 'not_applicable' };
+
+export async function repairSubmittedApplication(env: SubmissionEnv, applicationId: string): Promise<RepairResult> {
+  const session = await findSessionByApplicationId(env.DB, applicationId);
+  if (!session || session.status !== 'submitted') return { kind: 'not_applicable' };
+  let storedFormData: Record<string, unknown> = {};
+  try { storedFormData = JSON.parse(session.form_data_json || '{}'); } catch { /* {} */ }
+  const effectiveFormData = withDefaults(storedFormData);
+  const result = await ensureAllPdfsGenerated(env, { applicationId, effectiveFormData, now: new Date().toISOString() });
+  if (!result.ok) return { kind: 'failed', outcomes: result.outcomes };
+  if (result.changed) await sendConfirmationEmails(env, { session, applicationId, effectiveFormData, submittedAt: session.updated_at });
+  return { kind: result.changed ? 'repaired' : 'unchanged', outcomes: result.outcomes };
 }
 
 /** Read-only lookup for a submitted session's application snapshot —

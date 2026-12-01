@@ -23,6 +23,7 @@ export default function OnboardingLayout() {
     >
       <Stack.Screen name="index" options={{ title: 'Onboarding' }} />
       <Stack.Screen name="[stepId]" options={{ title: '' }} />
+      <Stack.Screen name="forms/[formId]" options={{ title: 'PCS Form' }} />
     </Stack>
   );
 }

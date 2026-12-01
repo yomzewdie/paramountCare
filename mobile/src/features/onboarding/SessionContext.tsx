@@ -20,8 +20,22 @@ import {
 } from './sessionApi';
 import { appError, type AppError } from '../../utils/errors';
 import { CorrectionsContext } from './CorrectionsContext';
+import { savePcsFormDraft, signPcsForm, type SignPcsFormResult } from '../pcsForms/pcsFormsApi';
+import type { FormAnswers } from '@pcs/shared';
 
 export type SessionStatus = 'loading' | 'ready' | 'error';
+
+export type SignPcsFormOutcome =
+  | { status: 'signed'; session: SessionResponse }
+  | { status: 'source_changed' }
+  /** Answers the Worker found missing (by question / item id). */
+  | { status: 'invalid'; fieldErrors: Record<string, string> }
+  /** A draft met a newer session (the newer one is adopted); the caller decides whether its answers are still current. */
+  | { status: 'conflict' }
+  | { status: 'error'; error: AppError };
+
+/** What a PCS form signature carries: the version signed, the typed name and, for a questionnaire / checklist, the answers. */
+export type PcsFormSignatureInput = { sourceVersion: number; typedSignature: string } & Partial<FormAnswers>;
 
 export type SaveStepResult =
   | { status: 'saved'; session: SessionResponse }
@@ -74,6 +88,15 @@ interface SessionContextValue {
    * applicant's explicit choice; List C needs `confirmUnrestricted`), or with
    * `null` stops using it. Optional so test doubles needn't provide it. */
   reuseForI9?: (docType: 'list_b' | 'list_c', choice: { source: string; confirmUnrestricted?: boolean } | null) => Promise<SaveStepResult>;
+  /**
+   * Signs a live PCS form (PUT /api/sessions/:id/forms/:formId/signature) for
+   * the source version the applicant's viewer showed, adopting the returned
+   * session. On a revision conflict it adopts the newer session and retries
+   * once (signing replaces any earlier signature, so a retry is safe).
+   */
+  signPcsForm?: (formId: string, signature: PcsFormSignatureInput) => Promise<SignPcsFormOutcome>;
+  /** Saves a questionnaire / checklist's unsigned answers (save / resume); retries once on a revision conflict. */
+  savePcsFormDraft?: (formId: string, draft: { sourceVersion: number } & FormAnswers) => Promise<SignPcsFormOutcome>;
   /**
    * M16 (ADR-029) — the real final application submission via
    * `POST /api/sessions/:id/submit`, never a plain PATCH marking `review`
@@ -234,6 +257,40 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return applied;
   }, [loadCorrections]);
 
+  // Signing replaces any earlier signature and a draft replaces the earlier
+  // draft, so after a revision conflict one retry on the newer session is safe.
+  const putPcsForm = useCallback(async (send: (current: SessionResponse) => Promise<SignPcsFormResult>, retryOnConflict = true): Promise<SignPcsFormOutcome> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const current = sessionRef.current;
+      if (!current) return { status: 'error', error: appError('unknown') };
+      const result = await send(current);
+      if (result.ok) {
+        setSession(result.data);
+        sessionRef.current = result.data;
+        // A post-submission correction re-signed: its review status changed.
+        if (result.data.status === 'submitted') void loadCorrections(result.data.sessionId);
+        return { status: 'signed', session: result.data };
+      }
+      if (result.kind === 'source_changed') return { status: 'source_changed' };
+      if (result.kind === 'invalid') return { status: 'invalid', fieldErrors: result.fieldErrors };
+      if (result.kind === 'error') return { status: 'error', error: result.error };
+      setSession(result.current);
+      sessionRef.current = result.current;
+      // A draft is never re-sent blindly: by now it may be older than a signature just made.
+      if (!retryOnConflict) return { status: 'conflict' };
+    }
+    return { status: 'error', error: appError('unknown') };
+  }, [loadCorrections]);
+
+  const signPcsFormFn = useCallback(
+    (formId: string, signature: PcsFormSignatureInput) => putPcsForm((current) => signPcsForm(current.sessionId, formId, { revision: current.revision, ...signature })),
+    [putPcsForm],
+  );
+  const savePcsFormDraftFn = useCallback(
+    (formId: string, draft: { sourceVersion: number } & FormAnswers) => putPcsForm((current) => savePcsFormDraft(current.sessionId, formId, { revision: current.revision, ...draft }), false),
+    [putPcsForm],
+  );
+
   const submitApplicationFn = useCallback(async (): Promise<SubmitResult> => {
     const current = sessionRef.current;
     if (!current) return { status: 'error', error: appError('unknown') };
@@ -262,7 +319,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // formData included: a step stored 'completed' under older rules is shown
     // as not complete (steps.ts effectiveStepStates) — Home and Review agree
     // with what final submission will accept.
-    () => (session ? deriveProgress(session.packetId, session.stepStates, session.formData, session.status) : null),
+    () => (session ? deriveProgress(session.packetId, session.stepStates, session.formData, session.status, session.features) : null),
     [session],
   );
 
@@ -270,9 +327,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     () => ({
       status, session, progress, error, refresh: load, saveStep,
       associateDocument: associateDocumentFn, removeDocument: removeDocumentFn, reuseForI9: reuseForI9Fn,
-      submitApplication: submitApplicationFn, corrections,
+      signPcsForm: signPcsFormFn, savePcsFormDraft: savePcsFormDraftFn, submitApplication: submitApplicationFn, corrections,
     }),
-    [status, session, progress, error, load, saveStep, associateDocumentFn, removeDocumentFn, reuseForI9Fn, submitApplicationFn, corrections],
+    [status, session, progress, error, load, saveStep, associateDocumentFn, removeDocumentFn, reuseForI9Fn, signPcsFormFn, savePcsFormDraftFn, submitApplicationFn, corrections],
   );
   const correctionsValue = useMemo(() => ({ corrections }), [corrections]);
 
