@@ -16,6 +16,8 @@ interface FormPdfViewerProps {
   /** Retry after a failure: reloads the form list first, which also renews
    * an expired sign-in, so the viewer then loads with a fresh token. */
   onRetry: () => void;
+  /** Fill the space the parent gives it (the read-only handbook) instead of the fixed in-form height. */
+  fill?: boolean;
 }
 
 /**
@@ -35,7 +37,7 @@ interface FormPdfViewerProps {
  * that can't report at all — e.g. a script that never ran. */
 export const VIEWER_REPORT_TIMEOUT_MS = 90_000;
 
-export function FormPdfViewer({ sessionId, formId, title, onLoaded, onRetry }: FormPdfViewerProps) {
+export function FormPdfViewer({ sessionId, formId, title, onLoaded, onRetry, fill = false }: FormPdfViewerProps) {
   const theme = useTheme();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -61,7 +63,7 @@ export function FormPdfViewer({ sessionId, formId, title, onLoaded, onRetry }: F
   }
 
   return (
-    <View style={{ height: 520, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radii.sm, overflow: 'hidden', backgroundColor: theme.colors.surface }}>
+    <View testID="form-viewer-frame" style={{ ...(fill ? { flex: 1, minHeight: 360 } : { height: 520 }), borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radii.sm, overflow: 'hidden', backgroundColor: theme.colors.surface }}>
       <WebView
         key={attempt}
         testID="form-viewer"

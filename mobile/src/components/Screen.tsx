@@ -1,10 +1,11 @@
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { forwardRef, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, ScrollView, StyleSheet, TextInput, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent, type ViewProps } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../theme/ThemeProvider';
 import { useKeyboardOverlap } from './keyboard/useKeyboardOverlap';
 import { KeyboardScrollContext } from './keyboard/KeyboardScrollContext';
 import { computeScrollDelta } from './keyboard/keyboardMath';
+import { NativeHeaderContext } from './NativeHeaderContext';
 
 interface ScreenProps extends ViewProps {
   scroll?: boolean;
@@ -49,6 +50,8 @@ export const Screen = forwardRef<ScrollView | View, ScreenProps>(function Screen
 ) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  // Under a native header the top safe area is already the header's.
+  const underNativeHeader = useContext(NativeHeaderContext);
   const containerRef = useRef<View>(null);
   const contentRef = useRef<ScrollView | View | null>(null);
   const scrollY = useRef(0);
@@ -144,7 +147,7 @@ export const Screen = forwardRef<ScrollView | View, ScreenProps>(function Screen
   const Content = scroll ? ScrollView : View;
 
   return (
-    <SafeAreaView style={[styles.flex, { backgroundColor: theme.colors.background }]} edges={['top', 'bottom']}>
+    <SafeAreaView style={[styles.flex, { backgroundColor: theme.colors.background }]} edges={underNativeHeader ? ['bottom'] : ['top', 'bottom']}>
       <KeyboardScrollContext.Provider value={keyboardScroll}>
         <View ref={containerRef} testID="screen-keyboard-container" style={[styles.flex, { paddingBottom: overlap }]}>
           <Content ref={setContentRef as never} {...scrollProps} {...rest} onLayout={handleContentLayout} style={[!scroll && scrollProps.style, style]}>

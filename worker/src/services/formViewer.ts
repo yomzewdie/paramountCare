@@ -120,8 +120,11 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
 <title>${escapeHtml(p.title)}</title>
 <style>
   html, body { margin: 0; padding: 0; background: #e5e7eb; }
-  #pages { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 12px 0 24px; }
-  .page { position: relative; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+  /* Every page fills the available width (up to 900px) with the same 10px
+     margin on every side and between pages; its height follows from its own
+     proportions (aspect-ratio), so a page is never stretched or cropped. */
+  #pages { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 10px 0 24px; }
+  .page { position: relative; box-sizing: border-box; width: calc(100% - 20px); max-width: 900px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); overflow: hidden; }
   .page canvas { display: block; width: 100%; height: 100%; }
   .page .note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 13px -apple-system, system-ui, sans-serif; color: #6b7280; }
   #status { font: 15px -apple-system, system-ui, sans-serif; color: #374151; text-align: center; padding: 32px 16px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
@@ -141,9 +144,12 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
   const status = document.getElementById('status');
   const statusText = document.getElementById('status-text');
   const container = document.getElementById('pages');
-  // Sharp enough to read, capped so a long scan can't exhaust memory.
-  const ratio = Math.min(window.devicePixelRatio || 1, 2);
-  const width = Math.min(window.innerWidth, 900) - 16;
+  // Pages are drawn at the screen's own pixel density — and, after a pinch
+  // zoom, re-drawn sharper for what is on screen — but never wider than
+  // MAX_CANVAS_WIDTH device pixels, so a long scan can't exhaust memory.
+  const MAX_CANVAS_WIDTH = 2048;
+  const zoom = () => (window.visualViewport && window.visualViewport.scale > 1 ? window.visualViewport.scale : 1);
+  const scaleFor = (slot, onScreen) => Math.min(slot.box.clientWidth * (window.devicePixelRatio || 1) * (onScreen ? zoom() : 1), MAX_CANVAS_WIDTH) / slot.baseWidth;
 
   let finished = false;
   function fail(reason) {
@@ -185,20 +191,23 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
 
     const slots = pages.map((page, i) => {
       const base = page.getViewport({ scale: 1 });
-      const scale = width / base.width;
       const box = document.createElement('div');
       box.className = 'page';
-      box.style.width = Math.floor(base.width * scale) + 'px';
-      box.style.height = Math.floor(base.height * scale) + 'px';
+      box.style.aspectRatio = base.width + ' / ' + base.height;
       box.setAttribute('role', 'img');
       box.setAttribute('aria-label', 'Page ' + (i + 1) + ' of ' + doc.numPages + ' of ' + ${JSON.stringify(p.title).replace(/</g, '\\u003c')});
       container.appendChild(box);
-      return { page, box, scale, canvas: null, task: null };
+      return { page, box, baseWidth: base.width, canvas: null, scale: 0, task: null };
     });
 
-    async function draw(slot) {
-      if (slot.canvas || slot.task) return;
-      const viewport = slot.page.getViewport({ scale: slot.scale * ratio });
+    // Draws a page (or re-draws it sharper after a zoom); the old canvas stays
+    // on screen until the new one is ready.
+    async function draw(slot, onScreen = false) {
+      if (slot.task) return;
+      const scale = scaleFor(slot, onScreen);
+      // Keep a canvas that is about right; re-draw one clearly too soft (zoomed in) or far too large (zoomed back out).
+      if (slot.canvas && scale <= slot.scale * 1.1 && scale >= slot.scale * 0.5) return;
+      const viewport = slot.page.getViewport({ scale });
       const canvas = document.createElement('canvas');
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
@@ -207,8 +216,10 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
       slot.task = slot.page.render({ canvasContext: ctx, viewport });
       try {
         await slot.task.promise;
+        if (slot.canvas) { slot.canvas.width = 0; slot.canvas.height = 0; }
         slot.box.replaceChildren(canvas);
         slot.canvas = canvas;
+        slot.scale = scale;
       } catch (error) {
         if (!error || error.name !== 'RenderingCancelledException') {
           const note = document.createElement('div');
@@ -225,8 +236,23 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
 
     function release(slot) {
       if (slot.task) { slot.task.cancel(); slot.task = null; }
-      if (slot.canvas) { slot.canvas.width = 0; slot.canvas.height = 0; slot.canvas = null; slot.box.replaceChildren(); slot.page.cleanup(); }
+      if (slot.canvas) { slot.canvas.width = 0; slot.canvas.height = 0; slot.canvas = null; slot.scale = 0; slot.box.replaceChildren(); slot.page.cleanup(); }
     }
+
+    // After a pinch zoom (or a width change) settles, re-draw the pages
+    // actually on screen at the new sharpness; others stay as they are.
+    const onScreen = new Set();
+    const visible = new IntersectionObserver((entries) => {
+      for (const entry of entries) { if (entry.isIntersecting) onScreen.add(entry.target); else onScreen.delete(entry.target); }
+      if (zoom() > 1) sharpen(); // scrolled while zoomed: sharpen what came into view
+    });
+    let settle = 0;
+    const sharpen = () => {
+      clearTimeout(settle);
+      settle = setTimeout(() => { for (const slot of slots) if (onScreen.has(slot.box)) draw(slot, true).catch(() => {}); }, 250);
+    };
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', sharpen);
+    window.addEventListener('resize', sharpen);
 
     // Draw what's on or near screen; free what's far away.
     const near = new IntersectionObserver((entries) => {
@@ -238,7 +264,7 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
 
     await draw(slots[0]);
     if (!slots[0].canvas) throw new Error('first page could not be drawn');
-    slots.forEach((slot, i) => { slot.box.dataset.index = String(i); near.observe(slot.box); });
+    slots.forEach((slot, i) => { slot.box.dataset.index = String(i); near.observe(slot.box); visible.observe(slot.box); });
     clearTimeout(openTimer);
     if (finished) throw new Error('timed out');
     status.className = 'bar';

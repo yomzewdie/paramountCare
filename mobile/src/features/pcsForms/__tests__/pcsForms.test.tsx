@@ -413,6 +413,9 @@ describe('answering and signing a questionnaire or checklist', () => {
     await flushTimers();
     expect(screen.getByTestId('pcs-form-reference')).toBeTruthy();
     expect(screen.getByTestId('form-viewer')).toBeTruthy();
+    // The handbook gets the whole remaining height, not the fixed in-form box.
+    expect(screen.getByTestId('form-viewer-frame').props.style).toMatchObject({ flex: 1 });
+    expect(screen.getByTestId('form-viewer-frame').props.style.height).toBeUndefined();
     expect(screen.queryByRole('checkbox')).toBeNull();
   });
 

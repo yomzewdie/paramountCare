@@ -295,6 +295,13 @@ describe('the in-app viewer', () => {
     expect(VIEWER_OPEN_TIMEOUT_MS).toBe(60_000);
     // Every page is checked for blankness (not only pages that paint an image).
     expect(html).toContain("came out blank");
+    // Layout (real-device UAT): each page fills the width proportionally (never
+    // stretched or cropped), with even margins; drawn at the screen's density and
+    // re-drawn sharper after a pinch zoom, capped in size.
+    expect(html).toContain("box.style.aspectRatio = base.width + ' / ' + base.height");
+    expect(html).toContain('width: calc(100% - 20px)');
+    expect(html).toContain('const MAX_CANVAS_WIDTH = 2048');
+    expect(html).toContain("window.visualViewport.addEventListener('resize', sharpen)");
     expect(csp).toContain("'wasm-unsafe-eval'");
     expect(csp).not.toContain("'unsafe-eval'");
     expect(html).not.toMatch(/https?:\/\/|forms\/sources|forms\/completed/);

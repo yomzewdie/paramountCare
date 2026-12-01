@@ -1,5 +1,6 @@
 import { Stack } from 'expo-router';
 import { useTheme } from '../../../src/theme/ThemeProvider';
+import { NativeHeaderContext } from '../../../src/components/NativeHeaderContext';
 
 // Unlike the auth flow's headerless stack (each of those screens has its own
 // in-content navigation), this is a genuine drill-down — a native header
@@ -13,7 +14,9 @@ export const unstable_settings = { initialRouteName: 'index' };
 
 export default function OnboardingLayout() {
   const theme = useTheme();
+  // Every screen here sits under the native header, which already covers the top safe area.
   return (
+    <NativeHeaderContext.Provider value={true}>
     <Stack
       screenOptions={{
         headerStyle: { backgroundColor: theme.colors.surface },
@@ -25,5 +28,6 @@ export default function OnboardingLayout() {
       <Stack.Screen name="[stepId]" options={{ title: '' }} />
       <Stack.Screen name="forms/[formId]" options={{ title: 'PCS Form' }} />
     </Stack>
+    </NativeHeaderContext.Provider>
   );
 }

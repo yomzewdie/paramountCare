@@ -104,13 +104,15 @@ function SignatureFields({ acknowledgement, acknowledged, onAcknowledge, typedSi
 
 function HandbookView({ form, sessionId, onRetry }: { form: PcsFormSummary; sessionId: string; onRetry: () => void }) {
   const theme = useTheme();
+  // Nothing else on this screen: the document gets all the remaining height
+  // (its own scroll and zoom), rather than a fixed box inside a scrolling page.
   return (
-    <Screen>
+    <Screen scroll={false}>
       <FormHeader form={form} />
       <Text testID="pcs-form-reference" style={[theme.typography.body, { color: theme.colors.textMuted, marginBottom: theme.spacing.md }]}>
         For reference — there is nothing to sign on this document. You acknowledge it on its review form.
       </Text>
-      <FormPdfViewer sessionId={sessionId} formId={form.id} title={form.title} onLoaded={() => undefined} onRetry={onRetry} />
+      <FormPdfViewer sessionId={sessionId} formId={form.id} title={form.title} onLoaded={() => undefined} onRetry={onRetry} fill />
     </Screen>
   );
 }
