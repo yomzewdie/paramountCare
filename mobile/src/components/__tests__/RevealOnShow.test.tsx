@@ -9,7 +9,7 @@ import { RevealOnShow } from '../RevealOnShow';
 function Harness({ initial, ensureViewVisible }: { initial: boolean; ensureViewVisible: jest.Mock }) {
   const [shown, setShown] = useState(initial);
   return (
-    <KeyboardScrollContext.Provider value={{ ensureFocusedInputVisible: jest.fn(), ensureViewVisible, setScrollLocked: jest.fn() }}>
+    <KeyboardScrollContext.Provider value={{ ensureFocusedInputVisible: jest.fn(), ensureViewVisible, scrollViewToTop: jest.fn(), setScrollLocked: jest.fn() }}>
       <Pressable accessibilityLabel="toggle" onPress={() => setShown((s) => !s)}><Text>toggle</Text></Pressable>
       <RevealOnShow when={shown}>
         <Text>Signature</Text>
@@ -61,7 +61,7 @@ function TargetHarness({ ensureViewVisible }: { ensureViewVisible: jest.Mock }) 
   const [shown, setShown] = useState(false);
   const target = useRef<View>(null);
   return (
-    <KeyboardScrollContext.Provider value={{ ensureFocusedInputVisible: jest.fn(), ensureViewVisible, setScrollLocked: jest.fn() }}>
+    <KeyboardScrollContext.Provider value={{ ensureFocusedInputVisible: jest.fn(), ensureViewVisible, scrollViewToTop: jest.fn(), setScrollLocked: jest.fn() }}>
       <Pressable accessibilityLabel="toggle" onPress={() => setShown((s) => !s)}><Text>toggle</Text></Pressable>
       <RevealOnShow when={shown} target={target} testID="section">
         <Text>Long statement</Text>

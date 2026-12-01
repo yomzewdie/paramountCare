@@ -35,7 +35,7 @@ function Harness({ initial = '', setScrollLocked = jest.fn() }: { initial?: stri
   const [value, setValue] = useState(initial);
   return (
     <ThemeProvider>
-      <KeyboardScrollContext.Provider value={{ ensureFocusedInputVisible: jest.fn(), ensureViewVisible: jest.fn(), setScrollLocked }}>
+      <KeyboardScrollContext.Provider value={{ ensureFocusedInputVisible: jest.fn(), ensureViewVisible: jest.fn(), scrollViewToTop: jest.fn(), setScrollLocked }}>
         <SignaturePad value={value} onChange={setValue} onClear={() => setValue('')} />
         {/* lets a test replace the value from "outside" (e.g. discard changes) */}
         <Replace onPress={() => setValue(PNG_B)} />
@@ -59,7 +59,7 @@ function renderPad(props: { initial?: string; setScrollLocked?: jest.Mock } = {}
   const onClear = jest.fn();
   const utils = render(
     <ThemeProvider>
-      <KeyboardScrollContext.Provider value={{ ensureFocusedInputVisible: jest.fn(), ensureViewVisible: jest.fn(), setScrollLocked }}>
+      <KeyboardScrollContext.Provider value={{ ensureFocusedInputVisible: jest.fn(), ensureViewVisible: jest.fn(), scrollViewToTop: jest.fn(), setScrollLocked }}>
         <SignaturePad value={props.initial ?? ''} onChange={onChange} onClear={onClear} />
       </KeyboardScrollContext.Provider>
     </ThemeProvider>,

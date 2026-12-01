@@ -1,13 +1,14 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ThemeProvider } from '../../../theme/ThemeProvider';
 import { useSession } from '../../onboarding/SessionContext';
 import type { SessionResponse } from '../../onboarding/sessionApi';
 import { fetchPcsForms, type PcsFormSummary } from '../pcsFormsApi';
-import { formContent, ratingSlots, type ChecklistContent, type QuestionnaireContent } from '@pcs/shared';
-import { AppState } from 'react-native';
+import { formContent, ONBOARDING_FORMS, ratingSlots, type ChecklistContent, type QuestionnaireContent } from '@pcs/shared';
+import { AppState, ScrollView, StyleSheet, View } from 'react-native';
 import {
-  answersBlocker, canSign, displayDate, formGroups, formRowStatus, formsProgress, initialAnswers, isReadOnly, parseViewerMessage, rowStatus, signBlocker,
+  answersBlocker, canSign, checklistInstructions, displayDate, DIGITAL_RATING_INSTRUCTION, formGroups, formRowStatus, formsProgress, initialAnswers, isReadOnly,
+  parseViewerMessage, ratingLegendLine, rowStatus, signBlocker,
 } from '../pcsFormsLogic';
 import { correctionFormId } from '../../onboarding/CorrectionScreen';
 import PcsFormsScreen from '../PcsFormsScreen';
@@ -460,7 +461,10 @@ describe('answering and signing a questionnaire or checklist', () => {
     mockSign.mockResolvedValue({ status: 'invalid', fieldErrors: { a02: 'Choose your level of experience.' } });
     show(<PcsFormSignScreen formId="synthetic_skills_checklist" />);
     await flushTimers();
-    expect(screen.getByText('Please CIRCLE your level of experience (0, 1, or 2)')).toBeTruthy();
+    // The paper's "CIRCLE" instruction is shown in its digital form; the form content keeps the printed wording.
+    expect(CHECKLIST.instructions).toBe('Please CIRCLE your level of experience (0, 1, or 2)');
+    expect(screen.queryByText(/CIRCLE/i)).toBeNull();
+    expect(screen.getByText('Please select your level of experience for each skill.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'A. SYNTHETIC BASICS, 0 of 3 rated' })).toBeTruthy();
     expect(screen.getAllByRole('radio', { name: /, NEVER$/ }).every((r) => !r.props.accessibilityState?.selected)).toBe(true);
     fireEvent.press(screen.getAllByRole('radio', { name: '2, OFTEN' })[0]);
@@ -541,8 +545,9 @@ describe('specialty checklists in the one generic engine', () => {
     expect(screen.getByText('Experience with the Following Ventilators')).toBeTruthy();
     expect(screen.getByText('Others: Please list')).toBeTruthy();
     expect(answersBlocker(RRT, { answers: Object.fromEntries(ratingSlots(RRT).map((r) => [r.key, '0'])) }, { acknowledged: true, typedSignature: 'J' })).toBeNull();
-    // The rating scale is the source's ("3 = EXPERT").
-    expect(screen.getByText(/3 = EXPERT/)).toBeTruthy();
+    // The rating scale is the source's ("3 = EXPERT"): in the legend and atop the open section.
+    expect(within(screen.getByTestId('rating-legend')).getByText(/EXPERT/)).toBeTruthy();
+    expect(screen.getByTestId('section-rating-legend').props.children).toMatch(/3 = EXPERT/);
   });
 
   it('an in-row choice (Med-Surg chemotherapy certification) is offered, optional, and saved with the answers', async () => {
@@ -577,6 +582,203 @@ describe('specialty checklists in the one generic engine', () => {
     expect(mockDraft).toHaveBeenCalledTimes(1);
     expect(mockDraft).toHaveBeenCalledWith('synthetic_skills_checklist', expect.objectContaining({ sourceVersion: 1, answers: { a01: '2' } }));
     AppState.addEventListener = original;
+  });
+});
+
+describe('skills checklist rating controls (digital presentation only)', () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+  const flushTimers = () => act(async () => { jest.runOnlyPendingTimers(); await Promise.resolve(); });
+  const CNA = formContent('skills_checklist_cna', 1) as ChecklistContent;
+  const OR = formContent('skills_checklist_or', 1) as ChecklistContent;
+  const MS = formContent('skills_checklist_med_surg', 1) as ChecklistContent;
+  const as = (id: string, content: ChecklistContent, o: Partial<PcsFormSummary> = {}) => checklist({ id, title: id, content, ...o });
+  const chipText = (chip: ReturnType<typeof screen.getByRole>) => within(chip).getByText(/./).props.children;
+  beforeEach(() => { mockDraft.mockResolvedValue({ status: 'signed', session: session({ revision: 4 }) }); });
+
+  it('every checklist with a paper "circle" instruction is shown the digital one; other wording is untouched', () => {
+    const checklists = ONBOARDING_FORMS.flatMap((f) => (f.source ? [formContent(f.id, f.source.version)] : [])).filter((c): c is ChecklistContent => c?.kind === 'skills_checklist');
+    expect(checklists.length).toBeGreaterThan(10);
+    for (const c of checklists) {
+      expect(c.instructions).toMatch(/CIRCLE/); // the form content keeps the printed wording
+      expect(checklistInstructions(c.instructions)).toBe(DIGITAL_RATING_INSTRUCTION);
+    }
+    expect(checklistInstructions('Rate each skill below.')).toBe('Rate each skill below.');
+    expect(ratingLegendLine(CNA.ratingScale)).toBe('0 = THEORY ONLY · 1 = LIMITED · 2 = CONFIDENT · 3 = VERY CONFIDENT');
+  });
+
+  it('rating chips show only the number, at equal width, with the full rating for screen readers; the legend spells out the scale', async () => {
+    provideAnswers([as('skills_checklist_cna', CNA)]);
+    show(<PcsFormSignScreen formId="skills_checklist_cna" />);
+    await flushTimers();
+    expect(screen.getByText(DIGITAL_RATING_INSTRUCTION)).toBeTruthy();
+    const legend = screen.getByTestId('rating-legend');
+    for (const o of CNA.ratingScale) expect(within(legend).getByText(`${o.value}  ${o.label}`)).toBeTruthy();
+    expect(screen.getByTestId('section-rating-legend').props.children).toBe(ratingLegendLine(CNA.ratingScale));
+    const chips = screen.getAllByTestId('rating-chip');
+    expect(chips.length).toBeGreaterThan(0);
+    for (const chip of chips) {
+      expect(['0', '1', '2', '3']).toContain(chipText(chip));
+      expect(within(chip).queryByText(/THEORY|LIMITED|CONFIDENT/)).toBeNull();
+      const style = StyleSheet.flatten(chip.props.style);
+      expect(style).toMatchObject({ flex: 1, flexBasis: 0, alignItems: 'center', justifyContent: 'center', minHeight: 44, minWidth: 44 });
+    }
+    expect(screen.getAllByRole('radio', { name: '2, CONFIDENT' }).length).toBe(chips.length / 4);
+    expect(chips.every((c) => !c.props.accessibilityState?.selected)).toBe(true); // nothing preselected
+  });
+
+  it('selecting a rating saves its value and highlights it; a saved rating is restored highlighted', async () => {
+    provideAnswers([as('skills_checklist_cna', CNA)]);
+    show(<PcsFormSignScreen formId="skills_checklist_cna" />);
+    await flushTimers();
+    const first = CNA.sections[0].items[0].id;
+    fireEvent.press(within(screen.getByTestId(`skill-${first}`)).getByRole('radio', { name: '2, CONFIDENT' }));
+    await flushTimers();
+    expect(mockDraft).toHaveBeenCalledWith('skills_checklist_cna', expect.objectContaining({ answers: { [first]: '2' } }));
+    const picked = within(screen.getByTestId(`skill-${first}`)).getByRole('radio', { name: '2, CONFIDENT' });
+    expect(picked.props.accessibilityState.selected).toBe(true);
+    expect(StyleSheet.flatten(picked.props.style).backgroundColor).toBe('#0B5FFF');
+
+    provideAnswers([as('skills_checklist_cna', CNA, { draft: { answers: { [first]: '3' }, explanations: {}, savedAt: 'x' } })]);
+    show(<PcsFormSignScreen formId="skills_checklist_cna" />);
+    await flushTimers();
+    const radios = within(screen.getByTestId(`skill-${first}`)).getAllByRole('radio');
+    expect(radios.map((r) => r.props.accessibilityState.selected)).toEqual([false, false, false, true]);
+  });
+
+  it('OR shows number-only chips per column (Scrub / Circulate), each column named for screen readers', async () => {
+    provideAnswers([as('skills_checklist_or', OR)]);
+    show(<PcsFormSignScreen formId="skills_checklist_or" />);
+    await flushTimers();
+    const item = OR.sections[0].items[0];
+    const row = screen.getByTestId(`skill-${item.id}`);
+    expect(within(row).getAllByTestId('rating-chip').map(chipText)).toEqual(['0', '1', '2', '3', '0', '1', '2', '3']);
+    expect(within(row).getByLabelText(`${item.label}, SCRUB`)).toBeTruthy();
+    expect(within(row).getByLabelText(`${item.label}, CIRCULATE`)).toBeTruthy();
+  });
+
+  it('Med-Surg\'s optional Yes/No keeps its words (only ratings become numbers)', async () => {
+    provideAnswers([as('skills_checklist_med_surg', MS)]);
+    show(<PcsFormSignScreen formId="skills_checklist_med_surg" />);
+    await flushTimers();
+    const onc = MS.sections.find((x) => x.title === 'J. ONCOLOGY');
+    fireEvent.press(screen.getByRole('button', { name: new RegExp(`^${onc?.title}, 0 of`) }));
+    const yes = screen.getByRole('radio', { name: 'Yes' });
+    expect(within(yes).getByText('Yes')).toBeTruthy();
+    expect(yes.props.testID).toBeUndefined();
+  });
+});
+
+describe('opening another checklist section scrolls to that section, never past it', () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+  const flushTimers = () => act(async () => { jest.runOnlyPendingTimers(); await Promise.resolve(); });
+  const CNA = formContent('skills_checklist_cna', 1) as ChecklistContent;
+  // A simple layout model of the screen: content above the checklist, then each section's
+  // header, plus its skills only while it is open. Sections differ in length.
+  const TOP = 640, HEADER = 56, ROW = 96, GAP = 8;
+  const layout = { open: 'a' as string | null };
+  const sectionTop = (id: string) => {
+    let y = TOP;
+    for (const sec of CNA.sections) {
+      if (sec.id === id) return y;
+      y += HEADER + (layout.open === sec.id ? sec.items.length * ROW : 0);
+    }
+    throw new Error(`no section ${id}`);
+  };
+  const container = { measureLayout: jest.fn() };
+  const measuredAgainst: unknown[] = [];
+  // Jest's View is a mock class: its instances' measureLayout reports the model's position for a section card.
+  const testIdOf = (instance: unknown): string => {
+    const props: unknown = typeof instance === 'object' && instance !== null && 'props' in instance ? instance.props : null;
+    return typeof props === 'object' && props !== null && 'testID' in props && typeof props.testID === 'string' ? props.testID : '';
+  };
+  beforeEach(() => {
+    jest.spyOn(View.prototype, 'measureLayout').mockImplementation(function measureLayout(this: unknown, relative: unknown, ok: (x: number, y: number, w: number, h: number) => void) {
+      measuredAgainst.push(relative);
+      const testID = testIdOf(this);
+      if (testID.startsWith('section-')) ok(0, sectionTop(testID.slice('section-'.length)), 360, HEADER);
+    });
+  });
+  afterEach(() => { jest.restoreAllMocks(); });
+  const header = (id: string) => {
+    const title = CNA.sections.find((x) => x.id === id)?.title ?? id;
+    return screen.getByRole('button', { name: new RegExp(`^${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, `) });
+  };
+  const open = async (id: string, spy: jest.SpyInstance) => {
+    layout.open = id; // the layout once this press has re-rendered
+    spy.mockClear();
+    fireEvent.press(header(id));
+    await flushTimers();
+  };
+
+  async function setup(draft?: Record<string, string>) {
+    layout.open = 'a';
+    measuredAgainst.length = 0;
+    provideAnswers([checklist({ id: 'skills_checklist_cna', title: 'CNA', content: CNA, draft: draft ? { answers: draft, explanations: {}, savedAt: 'x' } : null })]);
+    mockDraft.mockResolvedValue({ status: 'signed', session: session({ revision: 4 }) });
+    show(<PcsFormSignScreen formId="skills_checklist_cna" />);
+    await flushTimers(); // loaded: the form's own Screen (the loading one is gone)
+    const scroll = screen.UNSAFE_getByType(ScrollView).instance as ScrollView;
+    Object.defineProperty(scroll, 'getInnerViewRef', { configurable: true, value: () => container });
+    return jest.spyOn(scroll, 'scrollTo').mockImplementation(() => {});
+  }
+
+  it('sections of different lengths: forward and backward, each lands on the section heading', async () => {
+    expect(new Set(CNA.sections.slice(0, 4).map((x) => x.items.length)).size).toBeGreaterThan(1);
+    const spy = await setup();
+    // The section open on arrival is not scrolled to (nothing was waiting to be revealed).
+    expect(measuredAgainst).toEqual([]);
+
+    // Forward, A (open, above) → B: A's skills no longer push B down.
+    await open('b', spy);
+    expect(spy.mock.calls).toEqual([[{ y: TOP + HEADER - GAP, animated: true }]]);
+    expect(header('b').props.accessibilityState.expanded).toBe(true);
+    expect(header('a').props.accessibilityState.expanded).toBe(false);
+    // Forward again, B → D (skipping C).
+    await open('d', spy);
+    expect(spy.mock.calls).toEqual([[{ y: TOP + 3 * HEADER - GAP, animated: true }]]);
+    // Backward, D → A (the open section is below; A is the first).
+    await open('a', spy);
+    expect(spy.mock.calls).toEqual([[{ y: Math.max(0, TOP - GAP), animated: true }]]);
+    // Backward to a middle section, from a long one above it... A → C, then back to B.
+    await open('c', spy);
+    expect(spy.mock.calls).toEqual([[{ y: TOP + 2 * HEADER - GAP, animated: true }]]);
+    await open('b', spy);
+    expect(spy.mock.calls).toEqual([[{ y: TOP + HEADER - GAP, animated: true }]]);
+    // Positions are measured within the scroll content (independent of the current offset).
+    expect(measuredAgainst.every((r) => r === container)).toBe(true);
+  });
+
+  it('closing a section, rating a skill and saving the draft never scroll', async () => {
+    const spy = await setup();
+    await open('b', spy);
+    spy.mockClear();
+    fireEvent.press(within(screen.getByTestId(`skill-${CNA.sections[1].items[0].id}`)).getByRole('radio', { name: '1, LIMITED' }));
+    await flushTimers(); // the draft save
+    expect(mockDraft).toHaveBeenCalled();
+    layout.open = null;
+    fireEvent.press(header('b'));
+    await flushTimers();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('ratings and section progress survive moving between sections', async () => {
+    const a0 = CNA.sections[0].items[0].id;
+    const spy = await setup({ [a0]: '3' });
+    const total = (id: string) => CNA.sections.find((x) => x.id === id)?.items.length;
+    await open('b', spy);
+    const b0 = CNA.sections[1].items[0].id;
+    fireEvent.press(within(screen.getByTestId(`skill-${b0}`)).getByRole('radio', { name: '2, CONFIDENT' }));
+    await open('a', spy);
+    expect(within(screen.getByTestId(`skill-${a0}`)).getByRole('radio', { name: '3, VERY CONFIDENT' }).props.accessibilityState.selected).toBe(true);
+    expect(header('a').props.accessibilityLabel).toMatch(new RegExp(`1 of ${total('a')} rated$`));
+    expect(header('b').props.accessibilityLabel).toMatch(new RegExp(`1 of ${total('b')} rated$`));
+    await open('b', spy);
+    expect(within(screen.getByTestId(`skill-${b0}`)).getByRole('radio', { name: '2, CONFIDENT' }).props.accessibilityState.selected).toBe(true);
+    // The number-only chips, legend and digital instruction are unchanged.
+    expect(screen.getByText(DIGITAL_RATING_INSTRUCTION)).toBeTruthy();
+    expect(screen.getByTestId('rating-legend')).toBeTruthy();
   });
 });
 

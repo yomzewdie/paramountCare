@@ -7,6 +7,19 @@ import { KeyboardScrollContext } from './keyboard/KeyboardScrollContext';
 import { computeScrollDelta } from './keyboard/keyboardMath';
 import { NativeHeaderContext } from './NativeHeaderContext';
 
+/** What `measureLayout` measures against: a host view (or a legacy node handle). */
+type MeasureAncestor = Parameters<View['measureLayout']>[0];
+const isMeasureAncestor = (v: unknown): v is MeasureAncestor =>
+  typeof v === 'object' && v !== null && 'measureLayout' in v && typeof v.measureLayout === 'function';
+
+/** The ScrollView's content container — React Native's `getInnerViewRef`, present at runtime but missing from its legacy typings. */
+function contentContainerOf(node: ScrollView): MeasureAncestor | null {
+  const get: unknown = Reflect.get(node, 'getInnerViewRef');
+  if (typeof get !== 'function') return null;
+  const inner: unknown = Reflect.apply(get, node, []);
+  return isMeasureAncestor(inner) ? inner : null;
+}
+
 interface ScreenProps extends ViewProps {
   scroll?: boolean;
   /** A screen's primary action(s) (StepActionBar, a lone Submit button, the
@@ -105,6 +118,28 @@ export const Screen = forwardRef<ScrollView | View, ScreenProps>(function Screen
     [scroll, margin],
   );
 
+  const scrollViewToTop = useCallback(
+    (view: View) => {
+      if (!scroll) return;
+      const scrollNode = contentRef.current as ScrollView | null;
+      if (!scrollNode) return;
+      const gap = theme.spacing.sm;
+      const container = contentContainerOf(scrollNode);
+      if (container) {
+        // Measured within the scroll content, so the target does not depend on the current
+        // scroll offset (which the content above may just have invalidated by collapsing).
+        view.measureLayout(container, (_x, y) => scrollNode.scrollTo({ y: Math.max(0, y - gap), animated: true }));
+        return;
+      }
+      const viewport = scrollNode.getNativeScrollRef?.();
+      if (!viewport) return;
+      view.measureInWindow((_vx, vy) => {
+        viewport.measureInWindow((_sx, sy) => scrollNode.scrollTo({ y: Math.max(0, scrollY.current + vy - sy - gap), animated: true }));
+      });
+    },
+    [scroll, theme.spacing.sm],
+  );
+
   // A signature stroke in progress must not become a scroll gesture.
   const [scrollLocked, setScrollLocked] = useState(false);
 
@@ -117,8 +152,8 @@ export const Screen = forwardRef<ScrollView | View, ScreenProps>(function Screen
   }, [keyboardVisible, overlap, ensureFocusedInputVisible]);
 
   const keyboardScroll = useMemo(
-    () => ({ ensureFocusedInputVisible, ensureViewVisible, setScrollLocked }),
-    [ensureFocusedInputVisible, ensureViewVisible],
+    () => ({ ensureFocusedInputVisible, ensureViewVisible, scrollViewToTop, setScrollLocked }),
+    [ensureFocusedInputVisible, ensureViewVisible, scrollViewToTop],
   );
 
   const handleContentLayout = useCallback(

@@ -120,3 +120,16 @@ export function formRowStatus(form: Pick<PcsFormSummary, 'status' | 'type' | 're
   if (form.status === 'not_started' && form.draft) return 'in_progress';
   return rowStatus(form.status);
 }
+
+/** The in-app instruction for rating skills: the source's paper wording ("Please CIRCLE…") reads wrongly beside tap-to-select controls. */
+export const DIGITAL_RATING_INSTRUCTION = 'Please select your level of experience for each skill.';
+
+/**
+ * A checklist's instruction as the app shows it. A paper-only "circle" instruction becomes
+ * DIGITAL_RATING_INSTRUCTION; any other wording is shown as printed. Display only: the form content,
+ * its source PDF and the completed PDF keep the original wording.
+ */
+export const checklistInstructions = (printed: string): string => (/\bcircle\b/i.test(printed) ? DIGITAL_RATING_INSTRUCTION : printed);
+
+/** The rating legend as one line ("0 = THEORY ONLY · 1 = LIMITED …"), from the form's own scale. */
+export const ratingLegendLine = (scale: ChecklistContent['ratingScale']): string => scale.map((o) => `${o.value} = ${o.label}`).join(' · ');
