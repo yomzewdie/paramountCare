@@ -40,19 +40,20 @@ activates them — and are already in place for that.
 
 ```bash
 cd ~/nursing-onboarding-poc
-node scripts/verify-form-sources.mjs docs/Forms --bucket paramountcare-uploads-uat            # expect: 48 sources, 7 pdf.js files, 0 problems
-node scripts/verify-form-sources.mjs docs/Forms --bucket paramountcare-uploads-uat --guarded > /tmp/pcs-uat-upload.sh
-less /tmp/pcs-uat-upload.sh                                                                    # review: 55 put_once lines
-sed -n '/^put_once()/,/^set -e/p;/^put_once "/{p;q;}' /tmp/pcs-uat-upload.sh > /tmp/pcs-uat-first.sh && bash /tmp/pcs-uat-first.sh   # one object first
-bash /tmp/pcs-uat-upload.sh                                                                    # then all (re-running is safe: present objects are skipped)
+node scripts/verify-form-sources.mjs docs/Forms --bucket paramountcare-uploads-uat                       # verify only: 48 sources, 7 pdf.js files, 0 problems
+node scripts/verify-form-sources.mjs docs/Forms --bucket paramountcare-uploads-uat --upload --local \
+  --persist-to /tmp/pcs-r2-rehearsal                                                                       # optional rehearsal against local R2 (no remote)
+node scripts/verify-form-sources.mjs docs/Forms --bucket paramountcare-uploads-uat --upload --remote      # the real upload
 ```
 
-`put_once` skips an object already stored with the pinned sha256, **stops** if a different
-object is at the key (an existing version is never overwritten), and re-reads every upload to
-verify its fingerprint. Run from the repo root (the `--file` paths are repo-relative); the bucket
-name is explicit in every key and wrangler uses your logged-in account. In the one-object trial,
-confirm `wrangler r2 object get --pipe` prints nothing for an absent object on your wrangler
-version.
+The uploader runs the project's own Wrangler (`worker/node_modules/.bin/wrangler`) from `worker/`
+with absolute paths, so it works from any directory. For each of the 55 objects it reads the key
+first: an object already stored with the pinned sha256 is **skipped**; a missing key (Wrangler's
+"The specified key does not exist.") is **uploaded and read back to verify**; a **different**
+object at the key, or any other Wrangler error (authentication, network, CLI), **stops** the run
+with the message — nothing is ever overwritten. It prints progress and a summary (uploaded /
+skipped / failed / not attempted) and exits non-zero on failure. Re-running is safe: stored objects
+are skipped (e.g. `pcs_application/v1.pdf`, already uploaded by hand, is skipped if it matches).
 
 ## Step C — UAT Worker (flags off)
 
