@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Keyboard, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useTheme } from '../theme/ThemeProvider';
 import { Button } from './Button';
 
@@ -30,6 +30,17 @@ export function SelectField({ label, value, onValueChange, options, placeholder 
   const [open, setOpen] = useState(false);
   const selected = options.find((o) => o.value === value);
 
+  // Release any focused text field BEFORE presenting the sheet. iOS restores
+  // the previous first responder when a Modal is dismissed: a field still
+  // focused underneath (e.g. a decimal-pad field, which has no Return key)
+  // would regain focus, re-open the keyboard, and Screen would scroll the form
+  // back to that field — away from the picker the applicant just used.
+  // Dismissing here also runs that field's normal blur validation.
+  const openSheet = () => {
+    Keyboard.dismiss();
+    setOpen(true);
+  };
+
   return (
     <View style={{ marginBottom: theme.spacing.md }}>
       <Text style={[theme.typography.bodyStrong, { color: theme.colors.text, marginBottom: theme.spacing.xs }]}>
@@ -37,7 +48,7 @@ export function SelectField({ label, value, onValueChange, options, placeholder 
         {required ? <Text style={{ color: theme.colors.danger }}> *</Text> : null}
       </Text>
       <Pressable
-        onPress={() => setOpen(true)}
+        onPress={openSheet}
         accessibilityRole="button"
         accessibilityLabel={`${label}${required ? ', required' : ''}`}
         accessibilityValue={{ text: selected?.label ?? placeholder }}

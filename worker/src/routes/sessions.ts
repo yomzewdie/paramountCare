@@ -11,7 +11,7 @@ import { generateSessionId } from '../utils/sessionId';
 import { buildInlineContentDisposition } from '../utils/contentDisposition';
 import { loadFormSource } from '../services/formSources';
 import { pcsFormsActivation } from '../services/pcsFormsActivation';
-import { nextCompletedFormRevision, persistCompletedForm, readSubmissionRecord, renderFormVersion } from '../services/completedForms';
+import { nextCompletedFormRevision, persistCompletedForm, readSubmissionRecord, renderFormVersion, type SubmissionRecord } from '../services/completedForms';
 import { findApplicationById } from '../db/queries/applications';
 import { renderViewerPage, viewerContentSecurityPolicy, viewerNonce } from '../services/formViewer';
 import {
@@ -35,20 +35,20 @@ import {
   reusableSourceForI9DocType,
   stepsInForce,
   withI9Reuse,
-  assignOnboardingForms,
   getOnboardingForm,
   liveAssignedForms,
-  normalizeEmploymentApplication,
   pcsFormStatus,
   currentPcsFormSignature,
   validatePcsForms,
   pcsFormsAssignmentIssue,
+  specialtyPackageCoverage,
+  specialtyLabel,
+  unavailableSpecialtiesNotice,
   ASSIGNMENT_ISSUE_MESSAGES,
   completedFormDocType,
   formContent,
   sanitizeFormAnswers,
   validateFormAnswers,
-  type FormAssignment,
   type OnboardingFormDefinition,
   type PcsFormDraft,
   type PcsFormSignature,
@@ -1037,18 +1037,19 @@ sessions.post('/:sessionId/submit', async (c) => {
 // content. Anything not in the applicant's list, or another applicant's
 // session, is simply not found. No storage key is ever returned.
 
-function sessionFormAssignment(session: OnboardingSessionRow): FormAssignment {
-  const application = normalizeEmploymentApplication(readFormData(session).employmentApplication);
-  return assignOnboardingForms({ positionApplied: application.positionApplied, specialtyPreference: application.specialtyPreference });
+/** The forms a session has: assigned and active before submission; as recorded at submission after it. */
+/** The submission record frozen in a submitted session's application snapshot (null before submission, or for an older submission). */
+async function sessionSubmissionRecord(c: Context<AppEnv>, session: OnboardingSessionRow): Promise<SubmissionRecord | null> {
+  if (session.status !== 'submitted' || !session.application_id) return null;
+  const app = await findApplicationById(c.env.DB, session.application_id);
+  let snapshot: unknown = null;
+  try { snapshot = app?.payload_json ? JSON.parse(app.payload_json) : null; } catch { snapshot = null; }
+  return readSubmissionRecord(snapshot);
 }
 
-/** The forms a session has: assigned and active before submission; as recorded at submission after it. */
 async function sessionForms(c: Context<AppEnv>, session: OnboardingSessionRow): Promise<OnboardingFormDefinition[]> {
   if (session.status === 'submitted' && session.application_id) {
-    const app = await findApplicationById(c.env.DB, session.application_id);
-    let snapshot: unknown = null;
-    try { snapshot = app?.payload_json ? JSON.parse(app.payload_json) : null; } catch { snapshot = null; }
-    const record = readSubmissionRecord(snapshot);
+    const record = await sessionSubmissionRecord(c, session);
     return (record?.requiredArtifacts ?? [])
       .flatMap((a) => (a.kind === 'pcs_form' ? [getOnboardingForm(a.formId)] : []))
       .filter((f): f is OnboardingFormDefinition => !!f && !!f.source);
@@ -1081,17 +1082,21 @@ sessions.get('/:sessionId/forms', async (c) => {
   const authResult = await loadOwnedSession(c, c.req.param('sessionId'));
   if (!authResult.ok) return authResult.response;
   const session = authResult.session;
-  const assignment = sessionFormAssignment(session);
   const formData = readFormData(session);
   const activation = pcsFormsActivation(c.env);
   const submitted = session.status === 'submitted';
   const issue = submitted ? null : pcsFormsAssignmentIssue(formData, activation);
   const forms = await sessionForms(c, session);
+  // Each selected specialty's package: given, or unavailable and why. After
+  // submission, exactly as recorded then (none for an older submission).
+  const coverage = submitted ? ((await sessionSubmissionRecord(c, session))?.specialtyCoverage ?? []) : specialtyPackageCoverage(formData, activation);
   return c.json({
     // Off in this environment: nothing is assigned (stored signatures are kept).
     enabled: activation.enabled,
-    packageSpecialty: assignment.packageSpecialty,
-    pendingSpecialtyDecision: assignment.pendingSpecialtyDecision,
+    specialtyPackages: coverage.map((p) => ({ specialty: p.specialty, label: specialtyLabel(p.specialty), status: p.status, formIds: p.formIds, reason: p.reason })),
+    // Informational only (never blocks): selected specialties whose forms aren't available.
+    unavailableSpecialtiesNotice: submitted ? null : unavailableSpecialtiesNotice(coverage),
+    // Only what actually stops the step (no specialty selected where one is needed).
     assignmentIssue: issue ? { code: issue, message: ASSIGNMENT_ISSUE_MESSAGES[issue] } : null,
     forms: await Promise.all(forms.map(async (f) => {
       const signature = submitted ? storedSignatureOf(formData, f.id) : currentPcsFormSignature(f, formData);

@@ -94,13 +94,13 @@ describe('specialty package assignment', () => {
     expect(pcsFormsAssignmentIssue(app('RN', ['icu', 'er']), { ...icuActive, specialtyPackages: false })).toBeNull();
   });
 
-  it('on: one specialty with its whole package is assigned; anything else stops the step', () => {
+  it('on: only a missing specialty stops the step; several specialties or an unavailable package never do (multiSpecialtyAssignment.spec.ts)', () => {
     expect(pcsFormsAssignmentIssue(app('RN', ['icu']), icuActive)).toBeNull();
-    expect(pcsFormsAssignmentIssue(app('RN', ['icu', 'er']), icuActive)).toBe('multiple_specialties');
+    expect(pcsFormsAssignmentIssue(app('RN', ['icu', 'er']), icuActive)).toBeNull();
     expect(pcsFormsAssignmentIssue(app('RN', []), icuActive)).toBe('no_specialty');
-    // A specialty whose package isn't complete or active is never silently skipped.
-    expect(pcsFormsAssignmentIssue(app('RN', ['icu']), { formIds: ['job_description_icu'], specialtyPackages: true })).toBe('package_unavailable');
-    expect(pcsFormsAssignmentIssue(app('RN', ['er']), icuActive)).toBe('package_unavailable');
-    expect(validatePcsForms(app('RN', ['icu', 'er']), icuActive.formIds, { specialtyPackages: true })._specialty).toMatch(/more than one specialty/);
+    expect(pcsFormsAssignmentIssue(app('RN', ['icu']), { formIds: ['job_description_icu'], specialtyPackages: true })).toBeNull();
+    expect(pcsFormsAssignmentIssue(app('RN', ['er']), icuActive)).toBeNull();
+    expect(validatePcsForms(app('RN', ['icu', 'er']), icuActive.formIds, { specialtyPackages: true })._specialty).toBeUndefined();
   });
+
 });

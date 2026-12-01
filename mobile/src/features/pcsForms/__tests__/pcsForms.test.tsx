@@ -12,6 +12,7 @@ import {
 import { correctionFormId } from '../../onboarding/CorrectionScreen';
 import PcsFormsScreen from '../PcsFormsScreen';
 import PcsFormSignScreen from '../PcsFormSignScreen';
+import { VIEWER_REPORT_TIMEOUT_MS } from '../FormPdfViewer';
 import { REAL_STEP_SCREENS } from '../../../../app/(app)/onboarding/[stepId]';
 
 const mockPush = jest.fn();
@@ -254,6 +255,45 @@ describe('signing a PCS form', () => {
     expect(screen.getByTestId('form-viewer-error')).toBeTruthy();
   });
 
+  it('the viewer\'s content process ending (iOS memory) shows the retry instead of a blank view; signing stays off', async () => {
+    provide([form()]);
+    show(<PcsFormSignScreen formId="fingernail_policy" />);
+    await flush();
+    act(() => { viewer().props.webviewProps.onContentProcessDidTerminate({ nativeEvent: {} }); });
+    expect(screen.getByTestId('form-viewer-error')).toBeTruthy();
+    expect(signButton().props.accessibilityState.disabled).toBe(true);
+  });
+
+  it('Android: the render process going away shows the retry', async () => {
+    provide([form()]);
+    show(<PcsFormSignScreen formId="fingernail_policy" />);
+    await flush();
+    act(() => { viewer().props.webviewProps.onRenderProcessGone({ nativeEvent: { didCrash: false } }); });
+    expect(screen.getByTestId('form-viewer-error')).toBeTruthy();
+  });
+
+  it('a page that never reports (blank) times out into the retry; a page that reported "loaded" does not', async () => {
+    jest.useFakeTimers();
+    try {
+      provide([form()]);
+      show(<PcsFormSignScreen formId="fingernail_policy" />);
+      await act(async () => { await Promise.resolve(); });
+      act(() => { jest.advanceTimersByTime(VIEWER_REPORT_TIMEOUT_MS - 1); });
+      expect(screen.queryByTestId('form-viewer-error')).toBeNull();
+      act(() => { jest.advanceTimersByTime(1); });
+      expect(screen.getByTestId('form-viewer-error')).toBeTruthy();
+      expect(signButton().props.accessibilityState.disabled).toBe(true);
+
+      // Retry: this time the page reports in time, and no timeout follows.
+      await act(async () => { fireEvent.press(screen.getByText('Try again')); });
+      loaded();
+      act(() => { jest.advanceTimersByTime(VIEWER_REPORT_TIMEOUT_MS * 2); });
+      expect(screen.queryByTestId('form-viewer-error')).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('a form not assigned to the applicant is not offered', async () => {
     provide([form()]);
     show(<PcsFormSignScreen formId="job_description_icu" />);
@@ -271,9 +311,9 @@ const questionnaire = (o: Partial<PcsFormSummary> = {}) => form({ id: 'synthetic
 const checklist = (o: Partial<PcsFormSummary> = {}) => form({ id: 'synthetic_skills_checklist', title: 'Synthetic Checklist', category: 'skills_checklist', type: 'SKILLS_CHECKLIST', acknowledgement: null, content: CHECKLIST, ...o });
 const handbook = () => form({ id: 'jcaho_orientation_handbook', title: 'JCAHO Orientation Handbook', type: 'HANDBOOK', requirement: 'read_only', signatureRequired: false, acknowledgement: null });
 const mockDraft = jest.fn();
-function provideAnswers(forms: PcsFormSummary[], s: SessionResponse = session(), assignmentIssue: { code: string; message: string } | null = null) {
+function provideAnswers(forms: PcsFormSummary[], s: SessionResponse = session(), assignmentIssue: { code: string; message: string } | null = null, unavailableSpecialtiesNotice: string | null = null) {
   (useSession as jest.Mock).mockReturnValue({ session: s, status: 'ready', progress: null, error: null, refresh: jest.fn(), corrections: [], signPcsForm: mockSign, savePcsFormDraft: mockDraft });
-  (fetchPcsForms as jest.Mock).mockResolvedValue({ ok: true, data: { forms, assignmentIssue } });
+  (fetchPcsForms as jest.Mock).mockResolvedValue({ ok: true, data: { forms, assignmentIssue, unavailableSpecialtiesNotice } });
 }
 
 describe('PCS form groups and answer rules', () => {
@@ -319,14 +359,46 @@ describe('the grouped PCS Forms step', () => {
     expect(screen.getByTestId('pcs-forms-progress').props.children.join('')).toBe('0 of 2 forms signed');
   });
 
-  it('a specialty package that can\'t be assigned is explained and stops Continue', async () => {
-    const message = "Your specialty forms can't be assigned yet because you chose more than one specialty. Your recruiter will contact you.";
-    provideAnswers([form({ status: 'signed', signature: { typedSignature: 'J', signedAt: 'x', signedDate: '2026-11-30' } })], session(), { code: 'multiple_specialties', message });
+  it('an unavailable specialty is told once, as information, and does not stop Continue; no recruiter promise', async () => {
+    const notice = "The specialty forms for ER aren't available in the app yet, so they aren't included below. You can complete the forms listed here and continue.";
+    provideAnswers([form({ status: 'signed', signature: { typedSignature: 'J', signedAt: 'x', signedDate: '2026-11-30' } })], session(), null, notice);
     show(<PcsFormsScreen />);
     await flush();
-    expect(screen.getByTestId('pcs-forms-assignment-issue').props.children).toBe(message);
+    expect(screen.getAllByText(notice)).toHaveLength(1);
+    expect(screen.queryByText(/recruiter/i)).toBeNull();
+    fireEvent.press(screen.getByText('Continue'));
+    expect(mockAfterComplete).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('pcs-forms-continue-error')).toBeNull();
+  });
+
+  it('only a real blocker (no specialty chosen) stops Continue, shown once by Continue', async () => {
+    const message = 'Choose your specialty in Applicant Details so we can assign your specialty forms.';
+    provideAnswers([form({ status: 'signed', signature: { typedSignature: 'J', signedAt: 'x', signedDate: '2026-11-30' } })], session(), { code: 'no_specialty', message });
+    show(<PcsFormsScreen />);
+    await flush();
+    expect(screen.queryByText(message)).toBeNull();
     fireEvent.press(screen.getByText('Continue'));
     expect(mockAfterComplete).not.toHaveBeenCalled();
+    expect(screen.getAllByText(message)).toHaveLength(1);
+  });
+
+  it('several specialties: each group shows its forms and its own progress', async () => {
+    const jd = (id: string, title: string, status: 'signed' | 'not_started') => form({ id, title, category: 'job_description', status, ...(status === 'signed' ? { signature: { typedSignature: 'J', signedAt: 'x', signedDate: '2026-11-30' } } : {}) });
+    provideAnswers([
+      form({ status: 'signed', signature: { typedSignature: 'J', signedAt: 'x', signedDate: '2026-11-30' } }),
+      jd('job_description_icu', 'ICU Job Description', 'signed'),
+      jd('job_description_or', 'OR Job Description', 'not_started'),
+    ]);
+    show(<PcsFormsScreen />);
+    await flush();
+    expect(screen.getByText('ICU Job Description')).toBeTruthy();
+    expect(screen.getByText('OR Job Description')).toBeTruthy();
+    expect(screen.getByTestId('pcs-forms-group-progress-general').props.children).toBe('1 of 1 signed');
+    expect(screen.getByTestId('pcs-forms-group-progress-job_description').props.children).toBe('1 of 2 signed');
+    expect(screen.getByTestId('pcs-forms-progress').props.children.join('')).toBe('2 of 3 forms signed');
+    fireEvent.press(screen.getByText('Continue'));
+    expect(mockAfterComplete).not.toHaveBeenCalled();
+    expect(screen.getByTestId('pcs-forms-continue-error').props.children).toBe('Read and sign every form below to continue.');
   });
 });
 

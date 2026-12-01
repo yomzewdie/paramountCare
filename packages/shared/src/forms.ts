@@ -17,7 +17,7 @@
 // Generated from the files themselves (hash, pages, revision, text layer);
 // classifications and gaps are from the forms audit (docs/FORMS_EXPANSION_AUDIT.md).
 
-import { POSITION_OPTIONS, activeSpecialtySelections, normalizeEmploymentApplication } from './employmentApplication';
+import { POSITION_OPTIONS, SPECIALTY_OPTIONS, activeSpecialtySelections, normalizeEmploymentApplication } from './employmentApplication';
 import { formContent, validateFormAnswers } from './formContent';
 
 export type OnboardingFormType =
@@ -98,8 +98,8 @@ export interface OnboardingFormDefinition {
   /**
    * Positions the form is NOT yet approved for, though catalogued for them
    * (e.g. a source that names "Registered Nurse" for an NP). For those
-   * positions the form is never assigned, so their package is incomplete and
-   * the applicant is told so (pcsFormsAssignmentIssue) — never a bypass.
+   * positions the form is never assigned, so their package is unavailable
+   * (specialtyPackageCoverage) — never given in part.
    */
   activationHeldFor?: { positions: string[]; reason: string };
   /** A synthetic form for automated tests: never active outside the test environment. */
@@ -241,37 +241,54 @@ export const completedFormDocType = (formId: string) => `form:${formId}`;
 
 // ── Assignment ───────────────────────────────────────────────────────────────
 //
-// General PCS forms + the position/specialty package. Which specialty drives
-// the package when an applicant chose several is a PCS decision not yet
-// made, so this never guesses: with exactly one active specialty (always true
-// for a CNA) that specialty's forms are assigned; with several, none are, and
-// the choice is reported as pending.
+// General PCS forms + one position/specialty package for EVERY specialty the
+// applicant selected (PCS decision, Dec 2026). What drives it is the
+// applicant's Position Applied For and active Specialty / Unit Preference —
+// the PCS application's "Position Sought / Specialty" — never the Preferred
+// Primary Specialties (where they have experience) or employment / shift
+// preferences. A CNA is always exactly the CNA specialty; selections kept from
+// another position are inactive (activeSpecialtySelections).
+//
+// This is the CATALOGUE assignment (what the registry holds for the
+// applicant). Which packages are actually given to the applicant — complete,
+// approved for the position, live and active — is specialtyPackageCoverage.
+
+export type PackageDocument = 'job_description' | 'skills_checklist';
+const PACKAGE_DOCUMENTS: readonly PackageDocument[] = ['job_description', 'skills_checklist'];
 
 export interface FormAssignment {
+  /** The general forms once, plus each active specialty's catalogued package forms not held for the position (no duplicates). */
   forms: OnboardingFormDefinition[];
-  /** The active specialties when more than one, pending PCS's package rule. */
-  pendingSpecialtyDecision: string[] | null;
-  /** The package specialty, when one was assigned. */
-  packageSpecialty: string | null;
-  /** Package documents with no PCS source yet, for the assigned specialty. */
-  missingSources: ('job_description' | 'skills_checklist')[];
+  /** The active specialties, in display order. */
+  specialties: string[];
+  /** Package documents with no PCS source in the registry, by specialty. */
+  missingSources: Record<string, PackageDocument[]>;
 }
+
+const GENERAL_FORMS = () => ONBOARDING_FORMS.filter((f) => f.appliesTo.positions === 'all' && !f.appliesTo.specialties && !f.testOnly);
+
+/** Every registry form catalogued for this position and specialty (held or not). */
+function packageCatalogue(position: string, specialty: string): OnboardingFormDefinition[] {
+  return ONBOARDING_FORMS.filter((f) => f.appliesTo.specialties?.includes(specialty) && f.appliesTo.positions !== 'all' && f.appliesTo.positions.includes(position));
+}
+
+const heldFor = (f: OnboardingFormDefinition, position: string) => !!f.activationHeldFor?.positions.includes(position);
 
 export function assignOnboardingForms(input: { positionApplied: string; specialtyPreference: readonly string[] }): FormAssignment {
   const position = POSITION_OPTIONS.some((o) => o.value === input.positionApplied) ? input.positionApplied : null;
-  const general = ONBOARDING_FORMS.filter((f) => f.appliesTo.positions === 'all' && !f.appliesTo.specialties && !f.testOnly);
-  if (!position) return { forms: general, pendingSpecialtyDecision: null, packageSpecialty: null, missingSources: [] };
-
-  const active = activeSpecialtySelections(position, input.specialtyPreference);
-  if (active.length !== 1) {
-    return { forms: general, pendingSpecialtyDecision: active.length > 1 ? active : null, packageSpecialty: null, missingSources: [] };
+  const general = GENERAL_FORMS();
+  if (!position) return { forms: general, specialties: [], missingSources: {} };
+  const specialties = activeSpecialtySelections(position, input.specialtyPreference);
+  const forms = [...general];
+  const missingSources: Record<string, PackageDocument[]> = {};
+  for (const specialty of specialties) {
+    const catalogue = packageCatalogue(position, specialty);
+    const missing = PACKAGE_DOCUMENTS.filter((category) => !catalogue.some((f) => f.category === category));
+    if (missing.length > 0) missingSources[specialty] = missing;
+    // A form held for this position (activationHeldFor) is never assigned to it.
+    for (const f of catalogue) if (!heldFor(f, position) && !forms.some((g) => g.id === f.id)) forms.push(f);
   }
-  const [specialty] = active;
-  // A form held for this position (activationHeldFor) is not assigned: the package is then incomplete, never bypassed.
-  const pkg = ONBOARDING_FORMS.filter((f) => f.appliesTo.specialties?.includes(specialty) && f.appliesTo.positions !== 'all' && f.appliesTo.positions.includes(position)
-    && !f.activationHeldFor?.positions.includes(position));
-  const missingSources = (['job_description', 'skills_checklist'] as const).filter((category) => !pkg.some((f) => f.category === category));
-  return { forms: [...general, ...pkg], pendingSpecialtyDecision: null, packageSpecialty: specialty, missingSources };
+  return { forms, specialties, missingSources };
 }
 
 /** Whether a form is part of an applicant's assignment (the gate for serving its source). */
@@ -296,10 +313,9 @@ export interface PcsFormsActivation {
   formIds: readonly string[];
   /**
    * Position/specialty packages (Job Descriptions, Skills Checklists) are
-   * switched on separately (PCS_FORMS_SPECIALTY_ENABLED) — off until PCS
-   * confirms how an applicant with several specialties is assigned. When on,
-   * an applicant whose package can't be assigned unambiguously and in full is
-   * stopped (never silently passed) — see pcsFormsAssignmentIssue.
+   * switched on separately (PCS_FORMS_SPECIALTY_ENABLED). When on, every
+   * selected specialty's package is assigned where it is available, and the
+   * rest are reported as unavailable — see specialtyPackageCoverage.
    */
   specialtyPackages: boolean;
 }
@@ -360,15 +376,24 @@ export type PcsFormStatus = 'signed' | 'not_started' | 'needs_resign';
 
 type FormDataLike = { employmentApplication?: unknown; pcsForms?: unknown } | null | undefined;
 
-/** The active forms assigned to an applicant, from their own answers. Only
- * forms that are live in the registry AND among `activeFormIds`. */
+/** The active forms assigned to an applicant, from their own answers: the
+ * live, active general forms once, then every AVAILABLE specialty package
+ * (specialtyPackageCoverage — a package is given whole or not at all), in
+ * the order the applicant selected them on screen. Only forms that are live
+ * in the registry AND among `activeFormIds` (specialty forms are active only
+ * where the specialty switch is on). */
 export function liveAssignedForms(formData: FormDataLike, activeFormIds: readonly string[]): OnboardingFormDefinition[] {
   if (activeFormIds.length === 0) return [];
-  const application = normalizeEmploymentApplication(formData?.employmentApplication);
-  const assigned = assignOnboardingForms({ positionApplied: application.positionApplied, specialtyPreference: application.specialtyPreference }).forms;
+  const isActive = (f: OnboardingFormDefinition) => f.live === true && !!f.source && activeFormIds.includes(f.id);
+  const general = GENERAL_FORMS().filter(isActive);
+  const packaged = specialtyPackageCoverage(formData, { formIds: activeFormIds, specialtyPackages: true })
+    .flatMap((p) => (p.status === 'assigned' ? p.formIds : []))
+    .flatMap((id) => { const f = FORMS_BY_ID.get(id); return f ? [f] : []; });
   // A synthetic test form applies to everyone, but only where it is active (the test environment).
-  const testForms = ONBOARDING_FORMS.filter((f) => f.testOnly === true);
-  return [...assigned, ...testForms].filter((f) => f.live === true && !!f.source && activeFormIds.includes(f.id));
+  const testForms = ONBOARDING_FORMS.filter((f) => f.testOnly === true && isActive(f));
+  const out: OnboardingFormDefinition[] = [];
+  for (const f of [...general, ...packaged, ...testForms]) if (!out.some((g) => g.id === f.id)) out.push(f);
+  return out;
 }
 
 function storedSignature(formData: FormDataLike, formId: string): Partial<PcsFormSignature> | null {
@@ -400,37 +425,95 @@ export function currentPcsFormSignature(form: OnboardingFormDefinition, formData
 
 const REQUIRED: readonly OnboardingFormRequirement[] = ['required'];
 
-/** Errors for the PCS Forms step: every required live form assigned to the
- * applicant must be signed on its current source version. */
-// ── Specialty package assignment ─────────────────────────────────────────────
+// ── Specialty package coverage ───────────────────────────────────────────────
+//
+// For each specialty the applicant selected: is its package given to them, or
+// unavailable — and why. A package is given only WHOLE (Job Description and
+// Skills Checklist), only when every document has an approved source for the
+// applicant's position (never one held for it, e.g. "Registered Nurse"
+// wording for an NP), and only when every document is live and active here.
+// An unavailable package is never marked complete and never partly given.
+//
+// UAT behaviour (PCS decision, Dec 2026): an unavailable package does NOT stop
+// onboarding — the applicant completes what is available and continues, and
+// the gap stays identifiable (here, in the submission record and in Admin).
+// Production may need the stricter rule (see docs/PCS_FORMS_UAT_RELEASE.md).
 
-export type PcsFormsAssignmentIssue = 'no_specialty' | 'multiple_specialties' | 'package_unavailable';
+export type SpecialtyUnavailableReason =
+  /** The registry has no PCS source for one of the package documents. */
+  | 'missing_source'
+  /** A source exists but PCS hasn't approved it for this position (activationHeldFor). */
+  | 'not_approved_for_position'
+  /** Prepared but not live: source content incomplete or incorrect, awaiting PCS. */
+  | 'not_live'
+  /** Live, but not active in this environment's configuration. */
+  | 'not_active';
+
+export interface SpecialtyPackageCoverage {
+  /** The specialty code (SPECIALTY_OPTIONS). */
+  specialty: string;
+  status: 'assigned' | 'unavailable';
+  /** The package forms given (Job Description first) — empty when unavailable. */
+  formIds: string[];
+  reason: SpecialtyUnavailableReason | null;
+}
+
+export const SPECIALTY_UNAVAILABLE_REASON_LABELS: Readonly<Record<SpecialtyUnavailableReason, string>> = {
+  missing_source: 'No PCS source form yet',
+  not_approved_for_position: 'Not approved for this position',
+  not_live: 'Source not yet approved for use',
+  not_active: 'Not active in this environment',
+};
+
+/** The display label of a specialty code. */
+export const specialtyLabel = (code: string) => SPECIALTY_OPTIONS.find((o) => o.value === code)?.label ?? code;
+
+/** One entry per active specialty, in the order the applicant sees them; [] when specialty packages are off or no position is chosen. */
+export function specialtyPackageCoverage(formData: FormDataLike, activation: Pick<PcsFormsActivation, 'formIds' | 'specialtyPackages'>): SpecialtyPackageCoverage[] {
+  if (!activation.specialtyPackages) return [];
+  const application = normalizeEmploymentApplication(formData?.employmentApplication);
+  const position = application.positionApplied;
+  if (!POSITION_OPTIONS.some((o) => o.value === position)) return [];
+  return activeSpecialtySelections(position, application.specialtyPreference).map((specialty): SpecialtyPackageCoverage => {
+    const catalogue = packageCatalogue(position, specialty);
+    const documents = PACKAGE_DOCUMENTS.map((category) => catalogue.find((f) => f.category === category));
+    const unavailable = (reason: SpecialtyUnavailableReason): SpecialtyPackageCoverage => ({ specialty, status: 'unavailable', formIds: [], reason });
+    if (documents.some((f) => !f || !f.source)) return unavailable('missing_source');
+    const forms = documents.filter((f): f is OnboardingFormDefinition => !!f);
+    if (forms.some((f) => heldFor(f, position))) return unavailable('not_approved_for_position');
+    if (forms.some((f) => f.live !== true)) return unavailable('not_live');
+    if (forms.some((f) => !activation.formIds.includes(f.id))) return unavailable('not_active');
+    return { specialty, status: 'assigned', formIds: forms.map((f) => f.id), reason: null };
+  });
+}
+
+/** The one informational line for the applicant about selected specialties whose forms aren't available — or null. */
+export function unavailableSpecialtiesNotice(coverage: readonly SpecialtyPackageCoverage[]): string | null {
+  const names = coverage.filter((c) => c.status === 'unavailable').map((c) => specialtyLabel(c.specialty));
+  if (names.length === 0) return null;
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `The specialty forms for ${list} aren't available in the app yet, so they aren't included below. You can complete the forms listed here and continue.`;
+}
+
+// ── What stops the PCS Forms step ────────────────────────────────────────────
+
+/** The one assignment problem that stops the step: a position that needs a specialty but none is selected. */
+export type PcsFormsAssignmentIssue = 'no_specialty';
 
 export const ASSIGNMENT_ISSUE_MESSAGES: Readonly<Record<PcsFormsAssignmentIssue, string>> = {
   no_specialty: 'Choose your specialty in Applicant Details so we can assign your specialty forms.',
-  multiple_specialties: "Your specialty forms can't be assigned yet because you chose more than one specialty. Your recruiter will contact you.",
-  package_unavailable: "The forms for your specialty aren't available yet. Your recruiter will contact you.",
 };
 
-/**
- * With specialty packages switched on, whether an applicant's package can't
- * be assigned unambiguously and in full — in which case the PCS Forms step
- * stays incomplete (never silently passed): no specialty chosen, several
- * (pending PCS's rule), or a package with a missing or not-yet-active form.
- */
+/** With specialty packages on, whether the applicant has no active specialty to assign packages for. Unavailable packages are NOT an issue (see specialtyPackageCoverage). */
 export function pcsFormsAssignmentIssue(formData: FormDataLike, activation: Pick<PcsFormsActivation, 'formIds' | 'specialtyPackages'>): PcsFormsAssignmentIssue | null {
   if (!activation.specialtyPackages) return null;
   const application = normalizeEmploymentApplication(formData?.employmentApplication);
   if (!POSITION_OPTIONS.some((o) => o.value === application.positionApplied)) return null;
-  const active = activeSpecialtySelections(application.positionApplied, application.specialtyPreference);
-  if (active.length === 0) return 'no_specialty';
-  if (active.length > 1) return 'multiple_specialties';
-  const assignment = assignOnboardingForms({ positionApplied: application.positionApplied, specialtyPreference: application.specialtyPreference });
-  const pkg = assignment.forms.filter(isSpecialtyForm);
-  if (assignment.missingSources.length > 0 || pkg.length === 0 || pkg.some((f) => !activation.formIds.includes(f.id))) return 'package_unavailable';
-  return null;
+  return activeSpecialtySelections(application.positionApplied, application.specialtyPreference).length === 0 ? 'no_specialty' : null;
 }
 
+/** Errors for the PCS Forms step: every required live form assigned to the
+ * applicant must be signed on its current source version. */
 export function validatePcsForms(formData: FormDataLike, activeFormIds: readonly string[], opts: { specialtyPackages?: boolean } = {}): Record<string, string> {
   const errors: Record<string, string> = {};
   const issue = pcsFormsAssignmentIssue(formData, { formIds: activeFormIds, specialtyPackages: opts.specialtyPackages === true });
@@ -447,7 +530,7 @@ export function validatePcsForms(formData: FormDataLike, activeFormIds: readonly
 /** Signed / total for the required live forms assigned to the applicant. */
 export function pcsFormsProgress(formData: FormDataLike, activeFormIds: readonly string[], opts: { specialtyPackages?: boolean } = {}): { completed: number; total: number } {
   const required = liveAssignedForms(formData, activeFormIds).filter((f) => REQUIRED.includes(f.requirement));
-  // A package that can't be assigned counts as one outstanding item.
+  // No specialty chosen (where one is needed) counts as one outstanding item.
   const pending = pcsFormsAssignmentIssue(formData, { formIds: activeFormIds, specialtyPackages: opts.specialtyPackages === true }) ? 1 : 0;
   return { completed: required.filter((f) => pcsFormStatus(f, formData) === 'signed').length, total: required.length + pending };
 }

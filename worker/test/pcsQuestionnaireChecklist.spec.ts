@@ -1,6 +1,6 @@
 import { SELF, env, createExecutionContext } from 'cloudflare:test';
 import { describe, it, expect } from 'vitest';
-import { completedFormKey, reviewedFormKey } from '@pcs/shared';
+import { completedFormKey, formContent, itemColumns, ratingKey, reviewedFormKey } from '@pcs/shared';
 import app from '../src/index';
 import { BASE, uniqueEmail, loginAsAdmin, registerVerifyAndLoginApplicant } from './helpers';
 import {
@@ -363,7 +363,7 @@ describe('position / specialty packages', () => {
     const app_ = (current.formData.employmentApplication ?? {}) as Record<string, unknown>;
     const patched = await json<Session>(on(`/api/sessions/${r.session.sessionId}`, {
       method: 'PATCH', headers: bearer(r.accessToken),
-      body: JSON.stringify({ revision: current.revision, formData: { employmentApplication: { ...app_, positionApplied: 'RN', specialtyPreference } } }),
+      body: JSON.stringify({ revision: current.revision, formData: { ...current.formData, employmentApplication: { ...app_, positionApplied: 'RN', specialtyPreference } } }),
     }));
     if (patched.status !== 200) throw new Error(`patch: ${patched.status} ${JSON.stringify(patched.body)}`);
     return { ...r, session: patched.body };
@@ -376,29 +376,114 @@ describe('position / specialty packages', () => {
     expect(body.forms.map((f) => f.id)).not.toContain('skills_checklist_icu');
   });
 
-  it('on: a single specialty gets its package; several specialties stop the step - never a silent pick or bypass', async () => {
+  const specialtyOnMany = { PCS_FORMS_ACTIVE_FORMS: `${ACTIVE},job_description_icu,skills_checklist_icu,job_description_or,skills_checklist_or`, PCS_FORMS_SPECIALTY_ENABLED: 'true' };
+  type FormsBody = {
+    assignmentIssue: { code: string } | null; unavailableSpecialtiesNotice: string | null; forms: ListedForm[];
+    specialtyPackages: { specialty: string; label: string; status: string; formIds: string[]; reason: string | null }[];
+  };
+  const forms = (token: string, sessionId: string, extra: Record<string, string | undefined> = specialtyOnMany) =>
+    json<FormsBody>(on(`/api/sessions/${sessionId}/forms`, { headers: bearer(token) }, extra));
+
+  async function setSpecialties(token: string, session: TestSession, specialtyPreference: string[]): Promise<Session> {
+    const current = (await json<Session>(on(`/api/sessions/${session.sessionId}`, { headers: bearer(token) }))).body;
+    const app_ = (current.formData.employmentApplication ?? {}) as Record<string, unknown>;
+    const res = await json<Session>(on(`/api/sessions/${session.sessionId}`, {
+      method: 'PATCH', headers: bearer(token),
+      body: JSON.stringify({ revision: current.revision, formData: { ...current.formData, employmentApplication: { ...app_, specialtyPreference } } }),
+    }));
+    if (res.status !== 200) throw new Error(`patch: ${res.status}`);
+    return res.body;
+  }
+
+  it('on: a single specialty gets its package', async () => {
     const single = await withSpecialties('qc-spec-one', ['icu']);
     const one = await json<{ assignmentIssue: unknown; forms: { id: string; category: string }[] }>(on(`/api/sessions/${single.session.sessionId}/forms`, { headers: bearer(single.accessToken) }, specialtyOn));
     expect(one.body.assignmentIssue).toBeNull();
     expect(one.body.forms.filter((f) => f.category !== 'general').map((f) => f.id).sort()).toEqual(['job_description_icu', 'skills_checklist_icu', SYNTHETIC_CHECKLIST].sort());
+  });
 
-    const several = await withSpecialties('qc-spec-many', ['icu', 'med_surg']);
-    const many = await json<{ assignmentIssue: { code: string } | null; forms: { id: string }[] }>(on(`/api/sessions/${several.session.sessionId}/forms`, { headers: bearer(several.accessToken) }, specialtyOn));
-    expect(many.body.assignmentIssue?.code).toBe('multiple_specialties');
-    expect(many.body.forms.map((f) => f.id)).not.toContain('skills_checklist_icu');
-    // Signing every listed form still leaves the step incomplete, so it can't be submitted.
+  it('on: several specialties get every available package; an unavailable one is reported once, as information, and the step still needs every assigned form', async () => {
+    const several = await withSpecialties('qc-spec-many', ['icu', 'er', 'or']);
+    const { body } = await forms(several.accessToken, several.session.sessionId);
+    expect(body.assignmentIssue).toBeNull();
+    const ids = body.forms.map((f) => f.id);
+    for (const id of ['job_description_icu', 'skills_checklist_icu', 'job_description_or', 'skills_checklist_or']) expect(ids).toContain(id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(body.specialtyPackages.map((p) => [p.label, p.status, p.reason])).toEqual([['ICU', 'assigned', null], ['ER', 'unavailable', 'not_live'], ['OR', 'assigned', null]]);
+    expect(body.unavailableSpecialtiesNotice).toMatch(/^The specialty forms for ER aren't available in the app yet/);
+    expect(JSON.stringify(body)).not.toMatch(/recruiter/i);
+
+    // Signing only the general forms leaves the step incomplete: ICU and OR are required.
     let current = several.session as Session;
     for (const id of [SYNTHETIC_FORM, SYNTHETIC_QUESTIONNAIRE, SYNTHETIC_CHECKLIST]) {
       const res = await json<Session>(on(`/api/sessions/${current.sessionId}/forms/${id}/signature`, {
         method: 'PUT', headers: bearer(several.accessToken),
         body: JSON.stringify({ revision: current.revision, sourceVersion: id === SYNTHETIC_FORM ? 2 : 1, acknowledged: true, typedSignature: 'Jane Doe', ...validSyntheticAnswers(id) }),
-      }, specialtyOn));
+      }, specialtyOnMany));
       expect(res.status).toBe(200);
       current = res.body;
     }
     expect(current.stepStates.pcs_forms).toBe('in_progress');
-    const submit = await on(`/api/sessions/${current.sessionId}/submit`, { method: 'POST', headers: bearer(several.accessToken), body: JSON.stringify({ revision: current.revision }) }, specialtyOn);
+    const submit = await on(`/api/sessions/${current.sessionId}/submit`, { method: 'POST', headers: bearer(several.accessToken), body: JSON.stringify({ revision: current.revision }) }, specialtyOnMany);
     expect(submit.status).toBe(422);
+  });
+
+  it('removing a specialty takes its forms out; re-selecting it before submission brings back the saved draft', async () => {
+    const r = await withSpecialties('qc-spec-change', ['icu', 'or']);
+    const content = formContent('skills_checklist_icu', 1);
+    if (content?.kind !== 'skills_checklist') throw new Error('ICU checklist content missing');
+    const firstItem = content.sections[0].items[0];
+    const key = ratingKey(firstItem.id, itemColumns(content, firstItem)[0]);
+    const saved = await json<Session>(on(`/api/sessions/${r.session.sessionId}/forms/skills_checklist_icu/draft`, {
+      method: 'PUT', headers: bearer(r.accessToken), body: JSON.stringify({ revision: r.session.revision, sourceVersion: 1, answers: { [key]: content.ratingScale[1].value } }),
+    }, specialtyOnMany));
+    expect(saved.status).toBe(200);
+
+    let session = await setSpecialties(r.accessToken, saved.body, ['or']);
+    let listed = await forms(r.accessToken, session.sessionId);
+    expect(listed.body.forms.map((f) => f.id)).not.toContain('skills_checklist_icu');
+    expect(listed.body.forms.map((f) => f.id)).toContain('skills_checklist_or');
+    // While not selected, the ICU checklist is simply not one of the applicant's forms.
+    expect((await on(`/api/sessions/${session.sessionId}/forms/skills_checklist_icu/draft`, {
+      method: 'PUT', headers: bearer(r.accessToken), body: JSON.stringify({ revision: session.revision, sourceVersion: 1, answers: {} }),
+    }, specialtyOnMany)).status).toBe(404);
+
+    session = await setSpecialties(r.accessToken, session, ['icu', 'or']);
+    listed = await forms(r.accessToken, session.sessionId);
+    expect(listed.body.forms.find((f) => f.id === 'skills_checklist_icu')?.draft?.answers).toEqual({ [key]: content.ratingScale[1].value });
+  });
+
+  it('an applicant whose only specialty is unavailable completes the available forms and submits; the gap is frozen in the record and shown to Admin', async () => {
+    const r = await withSpecialties('qc-spec-unavailable', ['er']);
+    let current = r.session as Session;
+    for (const id of [SYNTHETIC_FORM, SYNTHETIC_QUESTIONNAIRE, SYNTHETIC_CHECKLIST]) {
+      const res = await json<Session>(on(`/api/sessions/${current.sessionId}/forms/${id}/signature`, {
+        method: 'PUT', headers: bearer(r.accessToken),
+        body: JSON.stringify({ revision: current.revision, sourceVersion: id === SYNTHETIC_FORM ? 2 : 1, acknowledged: true, typedSignature: 'Jane Doe', ...validSyntheticAnswers(id) }),
+      }, specialtyOnMany));
+      expect(res.status).toBe(200);
+      current = res.body;
+    }
+    expect(current.stepStates.pcs_forms).toBe('completed');
+    const sub = await json<{ applicationId: string }>(on(`/api/sessions/${current.sessionId}/submit`, { method: 'POST', headers: bearer(r.accessToken), body: JSON.stringify({ revision: current.revision }) }, specialtyOnMany));
+    expect(sub.status, JSON.stringify(sub.body)).toBe(201);
+    const applicationId = sub.body.applicationId;
+    const payload = JSON.parse((await env.DB.prepare('SELECT payload_json FROM applications WHERE application_id = ?').bind(applicationId).first<{ payload_json: string }>())?.payload_json ?? '{}');
+    expect(payload.submissionRecord.specialtyCoverage).toEqual([{ specialty: 'er', status: 'unavailable', formIds: [], reason: 'not_live' }]);
+    expect(payload.submissionRecord.requiredArtifacts.map((a: { formId?: string }) => a.formId).filter(Boolean).sort()).toEqual([SYNTHETIC_CHECKLIST, SYNTHETIC_FORM, SYNTHETIC_QUESTIONNAIRE].sort());
+
+    // After submission: exactly what was recorded, whatever the configuration or selection is now.
+    expect((await setSpecialties(r.accessToken, current, ['icu', 'or']).catch((e: Error) => e)) instanceof Error).toBe(true);
+    for (const extra of [specialtyOnMany, { PCS_FORMS_SPECIALTY_ENABLED: 'false' }]) {
+      const after = await forms(r.accessToken, current.sessionId, extra);
+      expect(after.body.specialtyPackages).toEqual([{ specialty: 'er', label: 'ER', status: 'unavailable', formIds: [], reason: 'not_live' }]);
+      expect(after.body.unavailableSpecialtiesNotice).toBeNull();
+      expect(after.body.forms.map((f) => f.id).sort()).toEqual([SYNTHETIC_CHECKLIST, SYNTHETIC_FORM, SYNTHETIC_QUESTIONNAIRE].sort());
+    }
+
+    const cookie = await loginAsAdmin();
+    const detail = await json<{ specialtyCoverage: unknown }>(SELF.fetch(`${BASE}/api/admin/application/${applicationId}`, { headers: { cookie } }));
+    expect(detail.body.specialtyCoverage).toEqual([{ specialty: 'er', label: 'ER', status: 'unavailable', forms: [], reason: 'not_live', reasonLabel: 'Source not yet approved for use' }]);
   });
 });
 

@@ -171,3 +171,29 @@ describe('completed PCS forms: category and revision history', () => {
     expect(html).toContain('href="/api/admin/documents/PCS-1/71"');
   });
 });
+
+describe('specialty coverage recorded at submission', () => {
+  it('is read only when well formed, and is absent (null) for an older submission', async () => {
+    const { readSpecialtyCoverage } = await import('@/lib/admin-api');
+    expect(readSpecialtyCoverage(undefined)).toBeNull();
+    expect(readSpecialtyCoverage([
+      { specialty: 'icu', label: 'ICU', status: 'assigned', forms: [{ formId: 'job_description_icu', title: 'ICU Job Description' }], reasonLabel: null },
+      { specialty: 'er', label: 'ER', status: 'unavailable', forms: [], reasonLabel: 'Source not yet approved for use' },
+      { specialty: 'x', label: 'X', status: 'maybe', forms: [] },
+    ])).toEqual([
+      { specialty: 'icu', label: 'ICU', status: 'assigned', forms: [{ formId: 'job_description_icu', title: 'ICU Job Description' }], reasonLabel: null },
+      { specialty: 'er', label: 'ER', status: 'unavailable', forms: [], reasonLabel: 'Source not yet approved for use' },
+    ]);
+  });
+
+  it('shows the forms given per specialty and marks an unavailable package as such — never as completed', async () => {
+    const { SpecialtyCoverage } = await import('@/app/admin/applications/[applicationId]/SpecialtyCoverage');
+    const html = renderToStaticMarkup(<SpecialtyCoverage coverage={[
+      { specialty: 'icu', label: 'ICU', status: 'assigned', forms: [{ formId: 'job_description_icu', title: 'ICU Job Description' }, { formId: 'skills_checklist_icu', title: 'ICU Skills Checklist' }], reasonLabel: null },
+      { specialty: 'er', label: 'ER', status: 'unavailable', forms: [], reasonLabel: 'Source not yet approved for use' },
+    ]} />);
+    expect(html).toContain('ICU</span><span class="text-slate-600"> — ICU Job Description, ICU Skills Checklist');
+    expect(html).toContain('ER</span><span class="text-amber-700"> — not available: Source not yet approved for use (no forms assigned)');
+    expect(renderToStaticMarkup(<SpecialtyCoverage coverage={[]} />)).toBe('');
+  });
+});

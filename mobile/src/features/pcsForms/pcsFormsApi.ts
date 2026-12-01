@@ -34,10 +34,17 @@ export interface PcsFormSummary {
   correction?: { note: string | null } | null;
 }
 
+/** One selected specialty's package: its forms given, or unavailable (with the reason code). */
+export interface PcsSpecialtyPackage { specialty: string; label: string; status: 'assigned' | 'unavailable'; formIds: string[]; reason: string | null }
+
 export interface PcsFormsResponse {
   forms: PcsFormSummary[];
-  /** Why the specialty forms can't be assigned yet (the step stays incomplete). */
+  /** What stops the step besides unsigned forms (no specialty chosen where one is needed). */
   assignmentIssue?: { code: string; message: string } | null;
+  /** Each selected specialty's package (absent from an older Worker). */
+  specialtyPackages?: PcsSpecialtyPackage[];
+  /** Informational only — never blocks: selected specialties whose forms aren't available yet. */
+  unavailableSpecialtiesNotice?: string | null;
 }
 
 export async function fetchPcsForms(sessionId: string): Promise<ApiResult<PcsFormsResponse>> {

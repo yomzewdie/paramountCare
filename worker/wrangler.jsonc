@@ -74,7 +74,7 @@
 			// with `wrangler secret put INVITE_CODE_SECRET --env uat` (never
 			// committed). See services/inviteCode.ts for why it must stay
 			// stable across deployments once set.
-			"vars": { "ENVIRONMENT": "uat", "PCS_FORMS_ENABLED": "false", "PCS_FORMS_SPECIALTY_ENABLED": "false" }
+			"vars": { "ENVIRONMENT": "uat", "PCS_FORMS_ENABLED": "true", "PCS_FORMS_SPECIALTY_ENABLED": "true" }
 		}
 	}
 	/**

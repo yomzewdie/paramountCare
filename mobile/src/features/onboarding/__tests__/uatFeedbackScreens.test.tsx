@@ -1,4 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { Keyboard, ScrollView } from 'react-native';
+import { LICENSE_TYPE_OPTIONS } from '@pcs/shared';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ThemeProvider } from '../../../theme/ThemeProvider';
 import Home from '../../../../app/(app)/home';
@@ -142,5 +144,54 @@ describe('Preferred Primary Specialties', () => {
     expect(screen.queryByText(/Primary Clinical Specialty/)).toBeNull();
     expect(screen.getByText(/Specialty \/ Unit Preference/)).toBeTruthy();
     expect(screen.getByText(/today or later/)).toBeTruthy();
+  });
+});
+
+// Real-device UAT (Build 9): choosing RN as License / Certification Type
+// scrolled the form back to "Total Years of Professional Experience". That
+// decimal-pad field has no Return key, so it stayed focused under the picker;
+// iOS restores the previous first responder when a Modal closes, re-opening
+// the keyboard, and Screen then scrolls the focused field into view. The
+// picker now releases focus first. (The UIKit restore itself only happens on a
+// device; here we assert the focus release and that the form never scrolls.)
+describe('License / Certification Type picker keeps the applicant in place', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  function withLayout(label: string, y: number) {
+    let node: ReturnType<typeof screen.getByRole> | null = screen.getByRole('button', { name: label });
+    while (node && typeof node.props.onLayout !== 'function') node = node.parent;
+    if (!node) throw new Error(`no layout wrapper for ${label}`);
+    fireEvent(node, 'layout', { nativeEvent: { layout: { x: 0, y, width: 320, height: 60 } } });
+  }
+
+  it.each(LICENSE_TYPE_OPTIONS.map((o) => [o.label]))('selecting %s after typing years releases focus and does not scroll', (label) => {
+    provide({ employmentApplication: { positionApplied: 'RN', totalYearsExperience: '2' } });
+    show(<EmploymentApplicationScreen />);
+    const scroll = screen.UNSAFE_getByType(ScrollView).instance as ScrollView;
+    const scrollTo = jest.spyOn(scroll, 'scrollTo').mockImplementation(() => {});
+    const dismiss = jest.spyOn(Keyboard, 'dismiss');
+
+    fireEvent(screen.getByLabelText('Total Years of Professional Experience, required'), 'focus');
+    scrollTo.mockClear();
+    fireEvent.press(screen.getByRole('button', { name: 'License / Certification Type, required' }));
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    fireEvent.press(screen.getByRole('button', { name: label }));
+
+    expect(screen.getByRole('button', { name: 'License / Certification Type, required' }).props.accessibilityValue).toEqual({ text: label });
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('Continue with incomplete fields still scrolls to the first invalid field', async () => {
+    provide({ employmentApplication: {
+      positionApplied: 'RN', specialtyPreference: ['icu'], employmentType: ['per_diem_assignment'], shiftPreference: ['am'],
+      totalYearsExperience: '2', primaryClinicalSpecialty: ['icu'],
+    } });
+    show(<EmploymentApplicationScreen />);
+    withLayout('License / Certification Type, required', 900);
+    const scroll = screen.UNSAFE_getByType(ScrollView).instance as ScrollView;
+    const scrollTo = jest.spyOn(scroll, 'scrollTo').mockImplementation(() => {});
+    await act(async () => { fireEvent.press(screen.getByRole('button', { name: 'Continue' })); });
+    // Everything above it is complete, so the license type is the first invalid field.
+    expect(scrollTo).toHaveBeenCalledWith({ y: 900 - 24, animated: true });
   });
 });

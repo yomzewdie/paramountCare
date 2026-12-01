@@ -83,17 +83,33 @@ export function viewerContentSecurityPolicy(nonce: string): string {
   ].join('; ');
 }
 
+/** How long the document may take to open and draw its first page before the
+ * viewer reports an error instead of staying on "Loading…". Generous: the
+ * 73-page scanned handbook opens in a few seconds even on a phone. */
+export const VIEWER_OPEN_TIMEOUT_MS = 60_000;
+
 /**
  * The viewer page for one source PDF. Pages are laid out at their real
  * proportions straight away but drawn only as they come near the screen, and
- * released again when far away, so even a long scanned document (the 73-page
- * JCAHO Handbook) stays within a phone's memory. It tells the app
- * (window.ReactNativeWebView.postMessage) "loaded" — with the form and source
- * version, so the app only offers signing for the version shown — only once
- * the whole document has been read and every one of its pages is available
- * (the first one drawn); otherwise "error". Showing a document is not a
- * record that anyone read it: the applicant's acknowledgement and signature
- * are that record.
+ * released again when far away.
+ *
+ * Memory is the constraint on a phone: a scanned page decodes to a full-size
+ * bitmap (each page of the 73-page JCAHO Handbook is 1653×2127, ~14 MB), and
+ * pdf.js keeps a page's decoded images until that page is cleaned up. Holding
+ * them for every page reached ~2.2 GB in WebKit — far above what iOS allows a
+ * WKWebView content process, which iOS then terminates, leaving a blank white
+ * view. So every page is cleaned up as soon as it has been drawn (its canvas
+ * keeps the pixels) or checked, keeping roughly one decoded page in memory.
+ *
+ * It tells the app (window.ReactNativeWebView.postMessage) "loaded" — with the
+ * form and source version, so the app only offers signing for the version
+ * shown — only once the whole document has been read and EVERY page has been
+ * drawn once and found not blank (a page that should show something but comes
+ * out completely white — e.g. an image that couldn't be decoded, which pdf.js
+ * only warns about — counts as a failure); otherwise "error". A loading
+ * indicator, then a "Checking page n of N" bar, stay on screen until then.
+ * Showing a document is not a record that anyone read it: the applicant's
+ * acknowledgement and signature are that record.
  */
 export function renderViewerPage(p: { title: string; formId: string; sourceVersion: number; pdfBytes: Uint8Array; nonce: string }): string {
   const meta = JSON.stringify({ formId: p.formId, sourceVersion: p.sourceVersion }).replace(/</g, '\\u003c');
@@ -108,26 +124,59 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
   .page { position: relative; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
   .page canvas { display: block; width: 100%; height: 100%; }
   .page .note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 13px -apple-system, system-ui, sans-serif; color: #6b7280; }
-  #status { font: 15px -apple-system, system-ui, sans-serif; color: #374151; text-align: center; padding: 32px 16px; }
+  #status { font: 15px -apple-system, system-ui, sans-serif; color: #374151; text-align: center; padding: 32px 16px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  #status.bar { position: sticky; top: 0; z-index: 1; padding: 8px 12px; flex-direction: row; justify-content: center; font-size: 13px; background: rgba(255,255,255,.95); border-bottom: 1px solid #d1d5db; }
+  #status.failed .spinner { display: none; }
+  .spinner { width: 28px; height: 28px; border: 3px solid #cbd5e1; border-top-color: #4f46e5; border-radius: 50%; animation: spin .9s linear infinite; }
+  #status.bar .spinner { width: 14px; height: 14px; border-width: 2px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head><body>
-<div id="status" role="status" aria-live="polite">Loading ${escapeHtml(p.title)}…</div>
+<div id="status" role="status" aria-live="polite"><div class="spinner" aria-hidden="true"></div><span id="status-text">Loading ${escapeHtml(p.title)}…</span></div>
 <div id="pages" aria-label="${escapeHtml(p.title)}"></div>
 <script id="pdf-data" type="application/octet-stream">${toBase64(p.pdfBytes)}</script>
 <script type="module" nonce="${p.nonce}">
   const meta = ${meta};
   const post = (message) => { try { window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify({ ...meta, ...message })); } catch (_) {} };
   const status = document.getElementById('status');
+  const statusText = document.getElementById('status-text');
   const container = document.getElementById('pages');
   // Sharp enough to read, capped so a long scan can't exhaust memory.
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   const width = Math.min(window.innerWidth, 900) - 16;
+
+  let finished = false;
+  function fail(reason) {
+    if (finished) return;
+    finished = true;
+    status.className = 'failed';
+    statusText.textContent = 'This form could not be displayed. Please go back and try again.';
+    post({ type: 'error', reason });
+  }
+  // Never leave the applicant on an endless "Loading…": if the document hasn't
+  // opened and drawn its first page in time, report it.
+  const openTimer = setTimeout(() => fail('timeout'), ${VIEWER_OPEN_TIMEOUT_MS});
+
+  // Whether any pixel is darker than near-white.
+  function hasInk(ctx, w, h) {
+    const px = ctx.getImageData(0, 0, w, h).data;
+    for (let k = 0; k < px.length; k += 4) { if (px[k] < 235 || px[k + 1] < 235 || px[k + 2] < 235) return true; }
+    return false;
+  }
+
   try {
     const pdfjs = await import('${pdfjsPublicPath('pdf.min.mjs')}');
     pdfjs.GlobalWorkerOptions.workerSrc = '${pdfjsPublicPath('pdf.worker.min.mjs')}';
-    const raw = atob(document.getElementById('pdf-data').textContent.trim());
-    const data = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
+    const dataEl = document.getElementById('pdf-data');
+    const b64 = dataEl.textContent.trim();
+    dataEl.remove(); // the embedded copy is no longer needed
+    let data;
+    if (typeof Uint8Array.fromBase64 === 'function') data = Uint8Array.fromBase64(b64);
+    else {
+      const raw = atob(b64);
+      data = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
+    }
     const doc = await pdfjs.getDocument({ data, isEvalSupported: false, enableXfa: false, wasmUrl: '/form-viewer/pdfjs/${PDFJS_VERSION}/' }).promise;
 
     // Every page must be available before the document counts as shown.
@@ -153,7 +202,9 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
       const canvas = document.createElement('canvas');
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
-      slot.task = slot.page.render({ canvasContext: canvas.getContext('2d'), viewport });
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('no canvas available');
+      slot.task = slot.page.render({ canvasContext: ctx, viewport });
       try {
         await slot.task.promise;
         slot.box.replaceChildren(canvas);
@@ -167,6 +218,8 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
         }
       } finally {
         slot.task = null;
+        // The canvas holds the pixels; drop the page's decoded images.
+        slot.page.cleanup();
       }
     }
 
@@ -179,41 +232,53 @@ export function renderViewerPage(p: { title: string; formId: string; sourceVersi
     const near = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         const slot = slots[Number(entry.target.dataset.index)];
-        if (entry.isIntersecting) draw(slot); else release(slot);
+        if (entry.isIntersecting) draw(slot).catch(() => {}); else release(slot);
       }
     }, { rootMargin: '1200px 0px' });
-    slots.forEach((slot, i) => { slot.box.dataset.index = String(i); near.observe(slot.box); });
 
     await draw(slots[0]);
     if (!slots[0].canvas) throw new Error('first page could not be drawn');
-    status.remove();
+    slots.forEach((slot, i) => { slot.box.dataset.index = String(i); near.observe(slot.box); });
+    clearTimeout(openTimer);
+    if (finished) throw new Error('timed out');
+    status.className = 'bar';
+    statusText.textContent = 'Checking page 1 of ' + doc.numPages + '…';
 
     // Before reporting the document shown, every page is drawn once at
-    // thumbnail size (and discarded): a page that fails to render, or paints
-    // an image that comes out completely blank — pdf.js only warns when an
-    // image can't be decoded — means the document is NOT fully available.
-    const IMAGE_OPS = new Set([pdfjs.OPS.paintImageXObject, pdfjs.OPS.paintInlineImageXObject, pdfjs.OPS.paintImageXObjectRepeat]);
+    // thumbnail size (and discarded) and must not come out blank. A page that
+    // is completely white is accepted only when it genuinely draws nothing (no
+    // image or text): otherwise something on it failed to render.
+    const DRAWING_OPS = new Set([
+      pdfjs.OPS.paintImageXObject, pdfjs.OPS.paintInlineImageXObject, pdfjs.OPS.paintImageXObjectRepeat, pdfjs.OPS.paintImageMaskXObject,
+      pdfjs.OPS.showText, pdfjs.OPS.showSpacedText, pdfjs.OPS.nextLineShowText, pdfjs.OPS.nextLineSetSpacingShowText,
+    ]);
     for (let i = 0; i < slots.length; i++) {
+      statusText.textContent = 'Checking page ' + (i + 1) + ' of ' + doc.numPages + '…';
       const page = slots[i].page;
       const thumb = page.getViewport({ scale: 0.2 });
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.floor(thumb.width));
       canvas.height = Math.max(1, Math.floor(thumb.height));
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) throw new Error('no canvas available');
       await page.render({ canvasContext: ctx, viewport: thumb }).promise;
-      const ops = await page.getOperatorList();
-      if (ops.fnArray.some((fn) => IMAGE_OPS.has(fn))) {
-        const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        let ink = false;
-        for (let k = 0; k < px.length; k += 4) { if (px[k] < 235 || px[k + 1] < 235 || px[k + 2] < 235) { ink = true; break; } }
-        if (!ink) throw new Error('an image on page ' + (i + 1) + ' could not be decoded');
+      if (!hasInk(ctx, canvas.width, canvas.height)) {
+        const ops = await page.getOperatorList();
+        if (ops.fnArray.some((fn) => DRAWING_OPS.has(fn))) throw new Error('page ' + (i + 1) + ' came out blank');
       }
       canvas.width = 0; canvas.height = 0;
+      // Release this page's decoded images unless it is on screen being drawn
+      // (draw() cleans up itself once it finishes).
+      if (!slots[i].task) page.cleanup();
     }
-    post({ type: 'loaded', pages: doc.numPages });
+    if (!finished) {
+      finished = true;
+      status.remove();
+      post({ type: 'loaded', pages: doc.numPages });
+    }
   } catch (error) {
-    status.textContent = 'This form could not be displayed. Please go back and try again.';
-    post({ type: 'error' });
+    clearTimeout(openTimer);
+    fail('render');
   }
 </script>
 </body></html>`;

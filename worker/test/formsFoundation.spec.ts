@@ -82,29 +82,30 @@ describe('assignment', () => {
     const a = ids('RN', ['icu']);
     expect(packageIds(a)).toEqual(['job_description_icu', 'skills_checklist_icu']);
     expect(a.forms.map((f) => f.id)).toEqual(expect.arrayContaining(['pcs_application', 'fingernail_policy', 'tb_questionnaire', 'i9', 'w4']));
-    expect(a.packageSpecialty).toBe('icu');
+    expect(a.specialties).toEqual(['icu']);
   });
 
   it('general forms are never duplicated per specialty', () => {
     const a = ids('RN', ['med_surg']);
     expect(a.forms.filter((f) => f.id === 'fingernail_policy')).toHaveLength(1);
     expect(packageIds(a)).toEqual(['job_description_med_surg', 'skills_checklist_med_surg']);
-    // The same specialty for an LVN: the RN-worded forms are held for LVN, so nothing is assigned (and the package is reported incomplete).
+    // The same specialty for an LVN: the RN-worded forms are held for LVN, so nothing is assigned (the package is reported unavailable — specialtyPackageCoverage).
     const lvn = ids('LVN', ['med_surg']);
     expect(packageIds(lvn)).toEqual([]);
-    expect(lvn.missingSources).toEqual(['job_description', 'skills_checklist']);
+    expect(lvn.missingSources).toEqual({});
   });
 
-  it('several specialties: no specialty package is guessed; the choice is reported as pending', () => {
+  it('several specialties: every selected specialty\'s catalogued package, general forms once', () => {
     const a = ids('RN', ['med_surg', 'icu', 'er']);
-    expect(packageIds(a)).toEqual([]);
-    expect(a.pendingSpecialtyDecision).toEqual(['med_surg', 'icu', 'er']);
+    expect(a.specialties).toEqual(['med_surg', 'icu', 'er']);
+    expect(packageIds(a).sort()).toEqual(['job_description_er', 'job_description_icu', 'job_description_med_surg', 'skills_checklist_er', 'skills_checklist_icu', 'skills_checklist_med_surg']);
+    expect(a.forms.filter((f) => f.id === 'fingernail_policy')).toHaveLength(1);
   });
 
   it('a CNA always gets the CNA package; a specialty with no source reports what is missing', () => {
     expect(packageIds(ids('CNA', []))).toEqual(['job_description_cna', 'skills_checklist_cna']);
-    expect(ids('Tech', ['ct_tech']).missingSources).toEqual(['job_description']);
-    expect(ids('RN', ['sds']).missingSources).toEqual(['job_description', 'skills_checklist']);
+    expect(ids('Tech', ['ct_tech']).missingSources).toEqual({ ct_tech: ['job_description'] });
+    expect(ids('RN', ['sds']).missingSources).toEqual({ sds: ['job_description', 'skills_checklist'] });
   });
 
   it('a specialty selection kept from another position is not active', () => {
@@ -129,8 +130,10 @@ describe('applicant access to assigned forms', () => {
     expect(res.status).toBe(200);
     const text = await res.text();
     expect(text).not.toMatch(/forms\/sources|forms\/completed|sha256/);
-    const body = JSON.parse(text) as { packageSpecialty: string; forms: { id: string; status: string; acknowledgement: string; source: { version: number } | null }[] };
-    expect(body.packageSpecialty).toBe('icu');
+    const body = JSON.parse(text) as { specialtyPackages: unknown[]; unavailableSpecialtiesNotice: string | null; forms: { id: string; status: string; acknowledgement: string; source: { version: number } | null }[] };
+    // Specialty packages are switched off here: no coverage, no notice.
+    expect(body.specialtyPackages).toEqual([]);
+    expect(body.unavailableSpecialtiesNotice).toBeNull();
     // The ICU Job Description and Skills Checklist are assigned but not live yet: never shown.
     expect(body.forms.map((f) => f.id)).toEqual([SYNTHETIC_FORM]);
     expect(body.forms[0]).toMatchObject({ status: 'not_started', source: { version: 2 } });

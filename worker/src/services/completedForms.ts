@@ -1,6 +1,7 @@
 import {
   ADMIN_TIME_ZONE, completedFormDocType, completedFormKey, currentPcsFormSignature, formAnswerFieldValues, formContent, formSourceVersion, getOnboardingForm,
   liveAssignedForms, parseCompletedFormKey, validateFormAnswers, type OnboardingFormData, type OnboardingFormDefinition,
+  type SpecialtyPackageCoverage, type SpecialtyUnavailableReason,
 } from '@pcs/shared';
 import { loadFormSource, sourceProblem, type FormSourceBucket } from './formSources';
 import { formLayout } from './formLayouts';
@@ -90,7 +91,34 @@ export async function persistCompletedForm(
 
 export interface RequiredFormArtifact { kind: 'pcs_form'; formId: string; sourceVersion: number; sourceSha256: string }
 export type RequiredArtifact = { kind: 'i9' } | { kind: 'w4' } | RequiredFormArtifact;
-export interface SubmissionRecord { requiredArtifacts: RequiredArtifact[] }
+export interface SubmissionRecord {
+  requiredArtifacts: RequiredArtifact[];
+  /**
+   * For each specialty the applicant selected, whether its package was given
+   * (and which forms) or unavailable (and why), exactly as at submission — so
+   * PCS can tell completed requirements from missing source material. Absent
+   * from submissions made before it was recorded, or with specialty packages off.
+   */
+  specialtyCoverage?: SpecialtyPackageCoverage[];
+}
+
+const UNAVAILABLE_REASONS: ReadonlySet<string> = new Set<SpecialtyUnavailableReason>(['missing_source', 'not_approved_for_position', 'not_live', 'not_active']);
+
+/** A recorded coverage list, kept only if every entry is well formed (otherwise left out — it never invalidates the record). */
+function readSpecialtyCoverage(value: unknown): SpecialtyPackageCoverage[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: SpecialtyPackageCoverage[] = [];
+  for (const v of value) {
+    if (!v || typeof v !== 'object') return undefined;
+    const c = v as Record<string, unknown>;
+    if (typeof c.specialty !== 'string' || !Array.isArray(c.formIds) || !c.formIds.every((id): id is string => typeof id === 'string')) return undefined;
+    if (c.status === 'assigned' && c.reason === null) out.push({ specialty: c.specialty, status: 'assigned', formIds: c.formIds, reason: null });
+    else if (c.status === 'unavailable' && typeof c.reason === 'string' && UNAVAILABLE_REASONS.has(c.reason)) {
+      out.push({ specialty: c.specialty, status: 'unavailable', formIds: [], reason: c.reason as SpecialtyUnavailableReason });
+    } else return undefined;
+  }
+  return out;
+}
 
 /** The snapshot key the record is stored under. */
 export const SUBMISSION_RECORD_KEY = 'submissionRecord';
@@ -111,7 +139,8 @@ export function readSubmissionRecord(payload: unknown): SubmissionRecord | null 
       artifacts.push({ kind: 'pcs_form', formId: v.formId, sourceVersion: v.sourceVersion, sourceSha256: v.sourceSha256 });
     } else return null;
   }
-  return { requiredArtifacts: artifacts };
+  const specialtyCoverage = readSpecialtyCoverage((record as { specialtyCoverage?: unknown }).specialtyCoverage);
+  return specialtyCoverage ? { requiredArtifacts: artifacts, specialtyCoverage } : { requiredArtifacts: artifacts };
 }
 
 // ── At submission ────────────────────────────────────────────────────────────

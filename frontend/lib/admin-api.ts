@@ -107,7 +107,34 @@ export interface ApplicationDetail {
   recoverableArtifacts?: MissingArtifact[];
   /** Signed questionnaire / checklist answers, for review by section. */
   formResponses?: FormResponse[];
+  /** Each selected specialty's package as recorded at submission: given, or
+   * unavailable and why. Null when the submission recorded none. */
+  specialtyCoverage?: SpecialtyCoverage[] | null;
   auditLogs: AuditLogRecord[];
+}
+
+export interface SpecialtyCoverage {
+  specialty: string;
+  label: string;
+  status: 'assigned' | 'unavailable';
+  forms: { formId: string; title: string }[];
+  reasonLabel: string | null;
+}
+
+/** Specialty coverage from the Worker, kept only if well formed; null when absent. */
+export function readSpecialtyCoverage(value: unknown): SpecialtyCoverage[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.flatMap((v) => {
+    if (!v || typeof v !== 'object') return [];
+    const c = v as Record<string, unknown>;
+    if (typeof c.specialty !== 'string' || typeof c.label !== 'string' || (c.status !== 'assigned' && c.status !== 'unavailable') || !Array.isArray(c.forms)) return [];
+    const forms = c.forms.flatMap((f) => {
+      if (!f || typeof f !== 'object') return [];
+      const x = f as Record<string, unknown>;
+      return typeof x.formId === 'string' && typeof x.title === 'string' ? [{ formId: x.formId, title: x.title }] : [];
+    });
+    return [{ specialty: c.specialty, label: c.label, status: c.status, forms, reasonLabel: typeof c.reasonLabel === 'string' ? c.reasonLabel : null }];
+  });
 }
 
 export interface MissingArtifact { key: string; label: string; problem?: string }
@@ -265,10 +292,10 @@ export async function fetchApplicationDetail(
   const res = await adminFetch(`/api/admin/application/${encodeURIComponent(applicationId)}`);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Failed to fetch application: ${res.status}`);
-  const raw = (await res.json()) as Omit<ApplicationDetail, 'documents' | 'missingArtifacts' | 'recoverableArtifacts' | 'formResponses'> & { documents: WorkerDocumentRecord[]; missingArtifacts?: unknown; recoverableArtifacts?: unknown; formResponses?: unknown };
+  const raw = (await res.json()) as Omit<ApplicationDetail, 'documents' | 'missingArtifacts' | 'recoverableArtifacts' | 'formResponses' | 'specialtyCoverage'> & { documents: WorkerDocumentRecord[]; missingArtifacts?: unknown; recoverableArtifacts?: unknown; formResponses?: unknown; specialtyCoverage?: unknown };
   return {
     ...raw, documents: labelDocuments(raw.documents ?? []), missingArtifacts: readMissingArtifacts(raw.missingArtifacts), recoverableArtifacts: readMissingArtifacts(raw.recoverableArtifacts),
-    formResponses: readFormResponses(raw.formResponses),
+    formResponses: readFormResponses(raw.formResponses), specialtyCoverage: readSpecialtyCoverage(raw.specialtyCoverage),
   };
 }
 

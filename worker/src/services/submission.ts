@@ -4,6 +4,7 @@ import {
   requiredDocumentGroupsForStep,
   getPacket,
   stepsInForce,
+  specialtyPackageCoverage,
   isStepValid,
   defaultFormData,
   finalizeEmploymentApplication,
@@ -790,6 +791,9 @@ export async function submitSession(
       { kind: 'w4' },
       ...renderedForms.map((r): RequiredFormArtifact => ({ kind: 'pcs_form', formId: r.form.id, sourceVersion: r.sourceVersion, sourceSha256: r.sourceSha256 })),
     ],
+    // Which selected specialties' packages were given and which were
+    // unavailable (and why) — frozen with the requirements.
+    ...(pcsForms.specialtyPackages ? { specialtyCoverage: specialtyPackageCoverage(effectiveFormData, pcsForms) } : {}),
   };
 
   const stmts: D1PreparedStatement[] = [

@@ -5,7 +5,7 @@ import type { AppError } from '../../utils/errors';
 
 export type PcsFormsState =
   | { status: 'loading' }
-  | { status: 'ready'; forms: PcsFormSummary[]; assignmentIssue: { code: string; message: string } | null }
+  | { status: 'ready'; forms: PcsFormSummary[]; assignmentIssue: { code: string; message: string } | null; unavailableNotice: string | null }
   | { status: 'error'; error: AppError };
 
 /**
@@ -25,7 +25,9 @@ export function usePcsForms() {
     let cancelled = false;
     void fetchPcsForms(sessionId).then((result) => {
       if (cancelled) return;
-      setState(result.ok ? { status: 'ready', forms: result.data.forms, assignmentIssue: result.data.assignmentIssue ?? null } : { status: 'error', error: result.error });
+      setState(result.ok
+        ? { status: 'ready', forms: result.data.forms, assignmentIssue: result.data.assignmentIssue ?? null, unavailableNotice: result.data.unavailableSpecialtiesNotice ?? null }
+        : { status: 'error', error: result.error });
     });
     return () => { cancelled = true; };
   }, [sessionId, revision, attempt]);

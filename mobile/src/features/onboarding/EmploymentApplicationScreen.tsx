@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollView, Text, TextInput, View, type LayoutChangeEvent } from 'react-native';
 import {
   EMPLOYMENT_TYPE_OPTIONS,
@@ -70,11 +70,21 @@ export default function EmploymentApplicationScreen() {
     if (next) fieldRefs.current[next]?.focus();
   }
 
-  function scrollToFirstError() {
+  // A failed Continue reveals every error (complete() marks all fields
+  // touched), but `form.errors` in handleComplete's closure is still the
+  // render from BEFORE that — on a first attempt it holds no errors and
+  // nothing would scroll. So request the scroll and perform it once the
+  // revealed errors have rendered.
+  const [scrollRequest, setScrollRequest] = useState(0);
+  useEffect(() => {
+    if (scrollRequest === 0) return;
     const firstInvalid = FIELD_ORDER.find((f) => form.errors[f]);
     const y = firstInvalid ? fieldOffsets.current[firstInvalid] : undefined;
     if (y !== undefined) scrollRef.current?.scrollTo({ y: Math.max(0, y - 24), animated: true });
-  }
+    // Only a new request scrolls — later edits that change errors must not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollRequest]);
+  const scrollToFirstError = () => setScrollRequest((n) => n + 1);
 
   async function handleSaveProgress() {
     const outcome = await form.saveProgress();

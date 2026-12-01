@@ -77,6 +77,12 @@ export function formGroups(forms: readonly PcsFormSummary[]): FormGroup[] {
   return known.filter((g) => g.forms.length > 0);
 }
 
+/** "1 of 2 signed" for a group's required forms — null when it has none (e.g. only a reference handbook). */
+export function groupProgressLabel(forms: readonly PcsFormSummary[]): string | null {
+  const { signed, total } = formsProgress(forms);
+  return total === 0 ? null : `${signed} of ${total} signed`;
+}
+
 /** Whether the applicant answers questions on this form (vs reading and signing it). */
 export const hasAnswers = (form: Pick<PcsFormSummary, 'type' | 'content'>): boolean =>
   (form.type === 'QUESTIONNAIRE' || form.type === 'SKILLS_CHECKLIST') && !!form.content;

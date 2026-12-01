@@ -211,8 +211,9 @@ Handbook (73 scanned pages): secure in-app viewing only, no fields. Guidelines R
 - Review: reuse `document_reviews` keyed `form:<id>` when PCS wants it. Recommended: no review for simple acknowledgements; review for Skills Checklists (their "Reviewed by PCS Representative" line) and questionnaires with positive answers (TB, Latex) — **PCS decision**.
 
 ## 27–28. Package assignment and multi-specialty
-- `assignOnboardingForms`: general forms + the package for the position and **one** active specialty. A CNA always gets the CNA package.
-- The data model has **no single designated specialty**: both `specialtyPreference` and `primaryClinicalSpecialty` are multi-select. With several selections the foundation assigns **no** specialty package and reports the choice as pending — **PCS decision:** all selected packages, or one designated credentialing specialty (which would need a new single-choice field).
+- **Decided (Dec 2026): every selected specialty.** General forms once + one package per active specialty, driven by `positionApplied` + the active `specialtyPreference` (the PCS application's "Position Sought / Specialty"). `primaryClinicalSpecialty` (where the applicant has experience) and employment/shift preferences never assign forms. A CNA always gets the CNA package.
+- `specialtyPackageCoverage` decides per specialty: a package is given **whole** (Job Description + Skills Checklist) only when both have a source, neither is held for the position, both are live and both are active; otherwise it is **unavailable** with a reason (`missing_source`, `not_approved_for_position`, `not_live`, `not_active`) — never given in part, never marked complete.
+- **UAT behaviour:** an unavailable package does not stop onboarding; the applicant sees one informational line, completes what is available and continues. The coverage is frozen in the submission record (`submissionRecord.specialtyCoverage`) and shown in Admin. Production may need the stricter rule — see `docs/PCS_FORMS_UAT_RELEASE.md` → "Specialty packages: UAT vs production".
 
 ## 29. Missing source materials
 See the source-gap matrix; plus References, Direct Deposit, Application pp. 3–4, all exams, and clean (non-DocuSign) masters.
@@ -227,7 +228,7 @@ Nothing is assigned to any packet yet, so no applicant is affected. Recommended 
 Tested: only assigned forms are listed/served; unassigned, unknown, traversal-style ids and features without a source → 404; another applicant's session → 404; anonymous → 401; an admin token on applicant routes → 403; registry is staff-only (401/403); no storage keys in any response; sources integrity-checked; completed forms write-once and only recognized by exact key under their own application; another application's document id → 404.
 
 ## 36. Business decisions needed
-1. Multi-specialty package rule (and whether to add a single "credentialing specialty").
+1. ~~Multi-specialty package rule~~ — decided: all selected packages. Open: whether an unavailable package should block submission in production.
 2. Supply: References #1/#2, Direct Deposit, Application pp. 3–4, exams/answer keys, PICU checklist, CT Tech JD, SDS + Interventional Radiology packages; clean masters without DocuSign stamps; a text (non-scanned) ER checklist.
 3. LVN and NP sign forms that say "Registered Nurse" — acceptable, or LVN/NP versions?
 4. GI Lab: source is a Technician package; app offers GI Lab to RN/NP.
@@ -339,7 +340,7 @@ Type key — **SW**: software implementation gap · **MS**: missing source conte
 
 | # | Type | Area | Source or business issue | Required PCS action | Implementation status | Activation impact |
 |---|---|---|---|---|---|---|
-| 1 | BD | Specialty assignment | An applicant may select several specialties; which package(s) apply is undecided | Decide: one package (which?), all selected, or recruiter-chosen | Implemented as "stop and explain" (`multiple_specialties`); no guessing | Testing proceeds with one specialty per tester; a multi-specialty applicant can't submit while the specialty switch is on |
+| 1 | BD | Specialty assignment | An applicant may select several specialties | **Decided Dec 2026: all selected packages.** Still open: whether an unavailable package must block submission in production | Every available package assigned; unavailable ones reported (UAT: non-blocking), frozen in the submission record and shown in Admin | Multi-specialty applicants can submit; unavailable packages are listed, not completed |
 | 2 | BD | NP | NP forms are the RN sources ("Registered Nurse") | Approve RN wording for NP, or supply NP versions | Held for NP (`activationHeldFor`) | NP packages never assigned |
 | 3 | BD | LVN | LVN Med-Surg/Tele-DOU/ER files are byte-identical RN forms | Approve, or supply LVN versions | Held for LVN | LVN packages never assigned |
 | 4 | IS | ER | ER Skills Checklist is a scanned DocuSign copy (no text layer) | Supply the native (text) PDF | JD prepared; checklist not implemented | ER package unavailable |

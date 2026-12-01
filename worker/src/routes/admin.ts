@@ -30,14 +30,15 @@ import { findSessionByApplicationId } from '../db/queries/onboardingSessions';
 import { generateVerifiedLicenseObjectKey } from '../utils/objectKey';
 import {
   ADMIN_TIME_ZONE, ONBOARDING_FORMS, POSITION_OPTIONS, SPECIALTY_OPTIONS, VERIFIED_LICENSE_DOC_TYPE, completedFormDocType, formContent, getOnboardingForm, isOptionValue,
-  isoDateInTimeZone, parseCompletedFormKey, parseReviewedFormKey, reviewedFormDocType, reviewedFormKey, sanitizeFormAnswers, type PcsFormSignature,
+  isoDateInTimeZone, parseCompletedFormKey, parseReviewedFormKey, reviewedFormDocType, reviewedFormKey, sanitizeFormAnswers, specialtyLabel,
+  SPECIALTY_UNAVAILABLE_REASON_LABELS, type PcsFormSignature,
 } from '@pcs/shared';
 import { z } from 'zod';
 import { formLayout } from '../services/formLayouts';
 import { renderReviewerSignoff } from '../services/formPdf';
 import { putOnce } from '../services/writeOnce';
 import { insertGeneratedDocumentIfNotExistsStmt } from '../db/queries/documents';
-import { pacificDateTime } from '../services/completedForms';
+import { pacificDateTime, readSubmissionRecord } from '../services/completedForms';
 import { loadClinicianSession, loadClinicianSources } from '../db/queries/clinicians';
 import { VERIFICATION_KINDS, VERIFICATION_STATUSES, findClinicianRecordByUserId, type VerificationKind, type VerificationStatus } from '../db/queries/clinicianRecords';
 import { REVIEW_STATUSES, findReviewsForClinician, type ReviewStatus } from '../db/queries/documentReviews';
@@ -243,6 +244,25 @@ function formResponsesOf(formData: Record<string, unknown> | null) {
   });
 }
 
+/**
+ * Each specialty the applicant selected, as recorded at submission: its
+ * package given (with the forms) or unavailable (with why) — so staff can tell
+ * completed requirements from source material PCS hasn't supplied. Null when
+ * the submission recorded none (older submissions, or packages switched off).
+ */
+function specialtyCoverageOf(payload: unknown) {
+  const coverage = readSubmissionRecord(payload)?.specialtyCoverage;
+  if (!coverage) return null;
+  return coverage.map((p) => ({
+    specialty: p.specialty,
+    label: specialtyLabel(p.specialty),
+    status: p.status,
+    forms: p.formIds.map((id) => ({ formId: id, title: getOnboardingForm(id)?.title ?? id })),
+    reason: p.reason,
+    reasonLabel: p.reason ? SPECIALTY_UNAVAILABLE_REASON_LABELS[p.reason] : null,
+  }));
+}
+
 // ── GET /api/admin/forms ─────────────────────────────────────────────────────
 //
 // The PCS onboarding form registry as data, for staff: every form, its
@@ -319,6 +339,8 @@ admin.get('/application/:id', async (c) => {
     })),
     // Structured questionnaire / checklist answers, for review by section.
     formResponses: formResponsesOf(sessionFormData),
+    // Specialty packages given / unavailable, frozen at submission.
+    specialtyCoverage: specialtyCoverageOf(payload),
     // Signed PDFs this application should carry but doesn't (a storage
     // failure after submission) — repairable with POST .../artifacts/repair.
     // From the requirements frozen at submission, whatever is switched on now.

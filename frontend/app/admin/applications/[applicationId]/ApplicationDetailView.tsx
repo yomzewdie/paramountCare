@@ -20,6 +20,7 @@ import { StatusBadge } from '../StatusBadge';
 import { VerifiedLicensePanel } from './VerifiedLicensePanel';
 import { ApplicantDocuments, CompletedForms, GeneratedForms, ResumeActions } from './ApplicantDocuments';
 import { PcsFormResponses } from './PcsFormResponses';
+import { SpecialtyCoverage } from './SpecialtyCoverage';
 import { MissingArtifacts } from './MissingArtifacts';
 import type { ClinicianWorkflow } from '@/lib/clinician-workflow';
 import { AuditSection, DocumentReviewSection, WorkflowSection } from '../../clinicians/WorkflowSections';
@@ -126,6 +127,7 @@ export function ApplicationDetailView({ app, workflow = null }: { app: Applicati
   const completedForms = current.filter((d) => !!d.completedForm);
   const reviewedForms = current.filter((d) => !!d.reviewedForm);
   const formResponses = app.formResponses ?? [];
+  const specialtyCoverage = app.specialtyCoverage ?? [];
   const generatedForm = (form: 'i9' | 'w4') => current.find((d) => d.generatedForm === form) ?? null;
   const source = { kind: 'application', applicationId: app.id } as const;
 
@@ -210,8 +212,13 @@ export function ApplicationDetailView({ app, workflow = null }: { app: Applicati
               </div>
             </Section>
 
-            {completedForms.length > 0 && (
+            {(completedForms.length > 0 || specialtyCoverage.length > 0) && (
               <Section title="Completed PCS forms" icon={FileSignature}>
+                {specialtyCoverage.length > 0 && (
+                  <div className="mb-4 border-b border-slate-100 pb-3">
+                    <SpecialtyCoverage coverage={specialtyCoverage} />
+                  </div>
+                )}
                 <CompletedForms source={source} documents={completedForms} earlier={app.documents.filter((d) => !!d.supersededAt && !!d.completedForm)} />
                 {formResponses.length > 0 && (
                   <div className="mt-4 border-t border-slate-100 pt-3">

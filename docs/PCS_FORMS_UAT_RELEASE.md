@@ -111,15 +111,26 @@ What testers will see (by design — documented, not a blocker for testing):
   to update.
 - **The old in-app JCAHO acknowledgement step is replaced** by the official Guidelines Review for
   anyone who hadn't submitted (an applicant who already did the old step signs the official form).
-- **Specialty packages are never partly assigned or bypassed.** A tester who selects several
-  specialties, is an NP or LVN, or chooses a specialty without a complete package (ER, PICU,
-  SDS, Interventional Radiology, GI Lab, Acute Dialysis, CT Tech, EMT, CST) sees an explanation
-  on the PCS Forms step and **cannot submit** while the specialty switch is on. For specialty
-  testing, choose exactly one of: CNA; RN ICU, Med-Surg, Tele-DOU, OR, PACU, L&D/Post-Partum,
-  Nursery/NICU, Cath Lab, Psychiatric; Tech RRT, X-Ray Tech, Anesthesia Tech. Testers who need to
-  submit with another position/specialty can do so when `PCS_FORMS_SPECIALTY_ENABLED` is `"false"`
-  (general forms still apply).
+- **Every selected specialty's package is assigned where available** (Build 10 + the matching
+  Worker). Available: CNA; RN ICU, Med-Surg, Tele-DOU, OR, PACU, L&D/Post-Partum, Nursery/NICU,
+  Cath Lab, Psychiatric; Tech RRT, X-Ray Tech, Anesthesia Tech. Unavailable packages (ER, PICU,
+  SDS, Interventional Radiology, GI Lab, Acute Dialysis, CT Tech, EMT, CST; every NP package; LVN
+  Med-Surg/Tele-DOU/ER) are listed once as information and **do not block** — the tester completes
+  what is available and submits. Packages are never partly assigned.
+  *Build 9 still applies the old single-specialty rule on the device*: with Build 9 a tester
+  must choose exactly one available specialty to submit.
 - Already-submitted and cleared applications are unaffected (their requirements are frozen).
+
+## Specialty packages: UAT vs production
+
+| | UAT (now) | Possible production rule (PCS to decide) |
+|---|---|---|
+| Several specialties | Every available package assigned | Same |
+| A selected specialty with no available package (missing/incorrect source, not approved for the position) | Reported once to the applicant as information; **does not block**; recorded as `unavailable` with the reason in `submissionRecord.specialtyCoverage` and shown in Admin ("Specialty forms") | Block submission until PCS supplies an approved package, or require a recruiter to waive it |
+| NP / LVN with "Registered Nurse" wording | Not assigned (held); unavailable | Approved wording or NP/LVN versions required |
+
+Nothing in the record needs migrating to switch rules: the coverage already distinguishes given,
+completed packages from unavailable ones.
 
 ## Step G — Test
 

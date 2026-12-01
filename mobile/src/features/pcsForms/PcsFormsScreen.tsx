@@ -9,16 +9,21 @@ import { useTheme } from '../../theme/ThemeProvider';
 import { useNetworkStatus } from '../../hooks/useNetworkStatus';
 import { useStepNavigation } from '../onboarding/stepNavigation';
 import { usePcsForms } from './usePcsForms';
-import { formGroups, formRowStatus, formsProgress, isReadOnly } from './pcsFormsLogic';
+import { formGroups, formRowStatus, formsProgress, groupProgressLabel, isReadOnly } from './pcsFormsLogic';
 
 /**
  * PCS Forms — one onboarding step for every Paramount Care form assigned to
  * the applicant, grouped as General Forms, Job Descriptions and Skills
- * Checklists, each opened on its own screen (read and sign, answer and sign,
- * or — the JCAHO handbook — read only). The list shows each form's status; the
- * step completes on the server when every required form is signed (and, when
- * specialty packages are on, the package could be assigned), so nothing here
- * can lose work — answers and signatures are saved as they're made.
+ * Checklists (one Job Description and one Skills Checklist per selected
+ * specialty whose package is available), each opened on its own screen (read
+ * and sign, answer and sign, or — the JCAHO handbook — read only). The list
+ * shows each form's status and each group's progress; the step completes on
+ * the server when every required form is signed, so nothing here can lose
+ * work — answers and signatures are saved as they're made.
+ *
+ * Messages: a selected specialty whose forms aren't available yet is told
+ * ONCE, as information (it never stops Continue during UAT); the red message
+ * by Continue is only for what actually stops the step.
  */
 export default function PcsFormsScreen() {
   const theme = useTheme();
@@ -69,15 +74,20 @@ export default function PcsFormsScreen() {
           <Text accessibilityLiveRegion="polite" testID="pcs-forms-progress" style={[theme.typography.body, { color: theme.colors.textMuted, marginBottom: theme.spacing.md }]}>
             {progress.signed} of {progress.total} {progress.total === 1 ? 'form' : 'forms'} signed
           </Text>
-          {state.assignmentIssue ? (
-            <Text testID="pcs-forms-assignment-issue" accessibilityLiveRegion="polite" style={[theme.typography.body, { color: theme.colors.warning, marginBottom: theme.spacing.md }]}>
-              {state.assignmentIssue.message}
-            </Text>
+          {state.unavailableNotice ? (
+            <View testID="pcs-forms-unavailable-notice" style={{ backgroundColor: theme.colors.surfaceAlt, borderRadius: theme.radii.sm, padding: theme.spacing.sm, marginBottom: theme.spacing.md }}>
+              <Text style={[theme.typography.caption, { color: theme.colors.text }]}>{state.unavailableNotice}</Text>
+            </View>
           ) : null}
           {state.forms.length === 0 ? <EmptyState title="No forms to sign" message="There are no Paramount Care forms for you to sign right now." /> : null}
           {formGroups(state.forms).map((group) => (
             <View key={group.key} style={{ marginBottom: theme.spacing.md }}>
-              <Text accessibilityRole="header" style={[theme.typography.bodyStrong, { color: theme.colors.text, marginBottom: theme.spacing.xs }]}>{group.title}</Text>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: theme.spacing.xs }}>
+                <Text accessibilityRole="header" style={[theme.typography.bodyStrong, { color: theme.colors.text }]}>{group.title}</Text>
+                {groupProgressLabel(group.forms) ? (
+                  <Text testID={`pcs-forms-group-progress-${group.key}`} style={[theme.typography.caption, { color: theme.colors.textMuted }]}>{groupProgressLabel(group.forms)}</Text>
+                ) : null}
+              </View>
               {group.forms.map((form) => (
                 <View key={form.id}>
                   <StepRow
@@ -103,7 +113,7 @@ export default function PcsFormsScreen() {
             </View>
           ))}
           {notice && (!progress.allSigned || state.assignmentIssue) ? (
-            <Text accessibilityLiveRegion="assertive" style={[theme.typography.caption, { color: theme.colors.danger, marginTop: theme.spacing.sm }]}>{notice}</Text>
+            <Text testID="pcs-forms-continue-error" accessibilityLiveRegion="assertive" style={[theme.typography.caption, { color: theme.colors.danger, marginTop: theme.spacing.sm }]}>{notice}</Text>
           ) : null}
         </>
       ) : null}

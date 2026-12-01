@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  ONBOARDING_FORMS, assignOnboardingForms, choiceKey, formContent, getOnboardingForm, parsePcsFormsActivation, pcsFormsAssignmentIssue, ratingSlots,
+  ONBOARDING_FORMS, assignOnboardingForms, choiceKey, formContent, getOnboardingForm, liveAssignedForms, parsePcsFormsActivation, pcsFormsAssignmentIssue, ratingSlots,
+  specialtyPackageCoverage,
   sanitizeFormAnswers, validateFormAnswers, formAnswerFieldValues, type ChecklistContent,
 } from '@pcs/shared';
 import { formLayout } from '../src/services/formLayouts';
@@ -114,6 +115,7 @@ describe('specialty packages', () => {
     it(`${position} / ${specialty}: a complete, live package (Job Description + Skills Checklist) is assigned`, () => {
       expect(pkg(position, specialty)).toEqual([`job_description_${specialty}`, `skills_checklist_${specialty}`]);
       expect(pcsFormsAssignmentIssue(app(position, [specialty]), on)).toBeNull();
+      expect(specialtyPackageCoverage(app(position, [specialty]), on)).toEqual([{ specialty, status: 'assigned', formIds: [`job_description_${specialty}`, `skills_checklist_${specialty}`], reason: null }]);
       for (const id of pkg(position, specialty)) expect(on.formIds).toContain(id);
     });
   }
@@ -125,14 +127,16 @@ describe('specialty packages', () => {
     ['Tech', 'cst', 'awaiting PCS decision'],
   ];
   for (const [position, specialty, why] of UNAVAILABLE) {
-    it(`${position} / ${specialty} (${why}): never assigned in part — the applicant is stopped, not passed`, () => {
-      expect(pcsFormsAssignmentIssue(app(position, [specialty]), on)).toBe('package_unavailable');
+    it(`${position} / ${specialty} (${why}): never assigned, not even in part — reported unavailable, never a blocker`, () => {
+      expect(specialtyPackageCoverage(app(position, [specialty]), on)).toEqual([expect.objectContaining({ specialty, status: 'unavailable', formIds: [] })]);
+      expect(liveAssignedForms(app(position, [specialty]), on.formIds).some((f) => f.appliesTo.specialties)).toBe(false);
+      expect(pcsFormsAssignmentIssue(app(position, [specialty]), on)).toBeNull();
     });
   }
 
-  it('several specialties are never resolved by guessing', () => {
-    expect(pcsFormsAssignmentIssue(app('RN', ['icu', 'med_surg']), on)).toBe('multiple_specialties');
-    expect(pcsFormsAssignmentIssue(app('Tech', ['rrt', 'xray_tech']), on)).toBe('multiple_specialties');
+  it('several specialties: every available package is assigned (multiSpecialtyAssignment.spec.ts)', () => {
+    expect(pcsFormsAssignmentIssue(app('RN', ['icu', 'med_surg']), on)).toBeNull();
+    expect(liveAssignedForms(app('Tech', ['rrt', 'xray_tech']), on.formIds).filter((f) => f.appliesTo.specialties)).toHaveLength(4);
   });
 
   it('with the specialty switch off (the committed setting) no package form is active and nothing stops the step', () => {

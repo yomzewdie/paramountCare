@@ -8,7 +8,7 @@ import {
   signForm, submit, type TestSession,
 } from './submissionFixtures';
 import { adminApi, clinicianIdForEmail } from './workflowFixtures';
-import { PDFJS_VERSION, pdfjsAssetKey } from '../src/services/formViewer';
+import { PDFJS_VERSION, VIEWER_OPEN_TIMEOUT_MS, pdfjsAssetKey } from '../src/services/formViewer';
 
 // A live Read + Sign form end to end (the synthetic test form standing in for the Fingernail Policy): assigned to every applicant, viewed as
 // the original PDF, signed (exact source version, server time, applicant's
@@ -283,6 +283,18 @@ describe('the in-app viewer', () => {
     expect(html).toContain(`wasmUrl: '/form-viewer/pdfjs/${PDFJS_VERSION}/'`);
     expect(html).toContain('getOperatorList');
     expect(html).toContain('IntersectionObserver');
+    // Memory on a phone (real-device UAT: the 73-page scanned handbook left a
+    // blank white view on iPhone — ~2.2 GB held in WebKit): every page's decoded
+    // images are released once it is drawn or checked; the embedded copy is dropped.
+    expect(html.match(/page\.cleanup\(\)/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    expect(html).toContain("dataEl.remove()");
+    // Never an endless blank: a loading indicator, a visible page check, an open guard that reports an error.
+    expect(html).toContain('class="spinner"');
+    expect(html).toContain("'Checking page ' + (i + 1) + ' of '");
+    expect(html).toContain(`setTimeout(() => fail('timeout'), ${VIEWER_OPEN_TIMEOUT_MS})`);
+    expect(VIEWER_OPEN_TIMEOUT_MS).toBe(60_000);
+    // Every page is checked for blankness (not only pages that paint an image).
+    expect(html).toContain("came out blank");
     expect(csp).toContain("'wasm-unsafe-eval'");
     expect(csp).not.toContain("'unsafe-eval'");
     expect(html).not.toMatch(/https?:\/\/|forms\/sources|forms\/completed/);
